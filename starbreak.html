@@ -53,6 +53,9 @@
 (() => {
   'use strict';
 
+  // bump this (and `git tag v<X.Y>`) with every commit you want to be able to find again
+  const VERSION = '1.1';
+
   const W = 960, H = 540;
   const cvs = document.getElementById('game');
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -1215,6 +1218,9 @@
       text('wipe out a whole formation for a bonus  —  some leave a P (gun upgrade) or R (rear gun) capsule', W / 2, H / 2 + 64, 13, '#64748b');
       text('every wave has its own fixed pattern  —  red arrows on the left mean ships are coming from behind', W / 2, H / 2 + 84, 13, '#64748b');
       text('press Enter to launch', W / 2, H / 2 + 112, 18, '#22d3ee', '700');
+      ctx.globalAlpha = 0.55;
+      text('v' + VERSION, W - 24, H - 16, 12, '#64748b');
+      ctx.globalAlpha = 1;
     } else if (state === 'paused') {
       ctx.fillStyle = 'rgba(4,6,10,0.6)'; ctx.fillRect(0, 0, W, H);
       text('PAUSED', W / 2, H / 2, 40, '#e2e8f0', '800');
