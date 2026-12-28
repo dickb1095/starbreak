@@ -7,6 +7,12 @@ Versioning scheme:
 - **minor** bump: anything a player can see (juice, enemies, waves, fixes).
 - **major** bump: structural change (spatial hashing, fixed timestep, wave-select UI, ...).
 
+## v1.4
+- Attract-mode drone chains were stacked in a wobbling column: all six
+  spawned at the same time, so spacing was zero. Spacing now comes from a
+  negative-t stagger (v*0.3 apart), exactly like the real wave's
+  staggered spawns; tail ships wait off the right edge until their entry.
+
 ## v1.3
 - Attract mode: the title screen is never static. Every ~3-5s a random
   fly-past crosses behind the text — sine-weaving drone chain, dart vee,
