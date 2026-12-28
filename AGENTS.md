@@ -16,7 +16,11 @@ in a browser; node is only used for syntax checks / headless smoke tests.
    **major** = structural (collision hashing, fixed timestep, UI modes...).
 
 Released so far: v1.0 initial · v1.1 muzzle flash/recoil + death animation ·
-v1.2 arcade credits + 9-to-1 continue countdown · v1.3 title attract mode.
+v1.2 arcade credits + continue countdown · v1.3 title attract mode ·
+v1.4 spaced attract chains · v1.5 chunky sprites + rock terrain.
+
+- Terrain note: `boulders` (solid, on its own timer, not wave-scheduled)
+  vs `rocks` (dim decorative parallax in the background) — easy to confuse.
 
 ## Notes for changes
 

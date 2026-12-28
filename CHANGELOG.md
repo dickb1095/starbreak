@@ -7,6 +7,16 @@ Versioning scheme:
 - **minor** bump: anything a player can see (juice, enemies, waves, fixes).
 - **major** bump: structural change (spatial hashing, fixed timestep, wave-select UI, ...).
 
+## v1.5
+- R-Type-style chunkiness: player ship drawn 1.25x, enemy sprites 1.2x,
+  boss 1.15x, with hit radii bumped to match (player hitbox stays
+  forgiving at 12). Player bolts fatter (r 4.5), charged lance ~25% up.
+- Solid rock terrain: boulder bands scroll in every ~6-8s with one
+  flyable gap. Tap shots chip and stop on them; charged lances carve
+  through; boulders crumble; flying into one costs a ship (terrain
+  stays, R-Type rules). Pre-rendered lumpy sprites, far brighter than
+  the dim parallax rocks so they read as solid.
+
 ## v1.4
 - Attract-mode drone chains were stacked in a wobbling column: all six
   spawned at the same time, so spacing was zero. Spacing now comes from a
