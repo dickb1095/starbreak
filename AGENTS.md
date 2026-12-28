@@ -15,7 +15,8 @@ in a browser; node is only used for syntax checks / headless smoke tests.
 4. Bump rules: **minor** = player-visible (juice, enemies, waves, fixes);
    **major** = structural (collision hashing, fixed timestep, UI modes...).
 
-Released so far: v1.0 initial · v1.1 muzzle flash/recoil + death animation.
+Released so far: v1.0 initial · v1.1 muzzle flash/recoil + death animation ·
+v1.2 arcade credits + 9-to-1 continue countdown · v1.3 title attract mode.
 
 ## Notes for changes
 

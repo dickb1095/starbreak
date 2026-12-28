@@ -7,6 +7,12 @@ Versioning scheme:
 - **minor** bump: anything a player can see (juice, enemies, waves, fixes).
 - **major** bump: structural change (spatial hashing, fixed timestep, wave-select UI, ...).
 
+## v1.3
+- Attract mode: the title screen is never static. Every ~3-5s a random
+  fly-past crosses behind the text — sine-weaving drone chain, dart vee,
+  or two divers sweeping in from the corners. Real sprites, no firing,
+  no collisions; cleared when the run starts.
+
 ## v1.2
 - Arcade credits: 4 per run, shown in the HUD and on the continue screen.
 - Wipe-out with credits left opens a CONTINUE screen: big 9-to-1
