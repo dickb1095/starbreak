@@ -1,0 +1,1213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>STARBREAK — side-scrolling shooter</title>
+<style>
+  :root { color-scheme: dark; --ink: #dbe4f0; --dim: #7c8798; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    display: grid;
+    place-content: center;
+    gap: 10px;
+    padding: 18px;
+    background: #06080d;
+    color: var(--ink);
+    font: 14px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  }
+  #game {
+    display: block;
+    width: min(100%, 1100px);
+    aspect-ratio: 16 / 9;
+    background: #04060a;
+    border: 1px solid #1d2634;
+    border-radius: 10px;
+    touch-action: none;
+  }
+  .help {
+    width: min(100%, 1100px);
+    color: var(--dim);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+  }
+  .help b { color: var(--ink); font-weight: 600; }
+</style>
+</head>
+<body>
+<canvas id="game" width="960" height="540" aria-label="Side-scrolling space shooter. Arrow keys or WASD to fly, Space to shoot (hold to charge), P to pause."></canvas>
+<div class="help">
+  <span><b>Arrows / WASD</b> fly</span>
+  <span><b>Space or Z</b> shoot &mdash; <b>hold</b> to charge a plasma lance</span>
+  <span><b>R capsule</b> rear gun (lost when hit)</span>
+  <span><b>P</b> pause</span>
+  <span><b>M</b> mute</span>
+  <span><b>Enter</b> start / retry</span>
+  <span>Touch: drag to fly, auto-fire.</span>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  const W = 960, H = 540;
+  const cvs = document.getElementById('game');
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cvs.width = W * dpr; cvs.height = H * dpr;
+  const ctx = cvs.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  // ---------- helpers ----------
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+  const TAU = Math.PI * 2;
+  const store = {
+    get(k) { try { return Number(localStorage.getItem(k)) || 0; } catch (e) { return 0; } },
+    set(k, v) { try { localStorage.setItem(k, String(v)); } catch (e) {} },
+  };
+  const wrapAng = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+
+  // ---------- drawing helpers + pre-rendered enemy sprites ----------
+  function poly(g, pts) {
+    g.beginPath();
+    pts.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y));
+    g.closePath();
+  }
+  function lin(g, x0, y0, x1, y1, stops) {
+    const gr = g.createLinearGradient(x0, y0, x1, y1);
+    for (const [o, c] of stops) gr.addColorStop(o, c);
+    return gr;
+  }
+  function rrect(g, x, y, w, h, r) {
+    g.beginPath();
+    g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
+    g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
+  }
+  // Each sprite faces LEFT (towards the player) and is centred on the origin.
+  // A white silhouette copy is made for the hit flash.
+  function makeSprite(w, h, paint) {
+    const c = document.createElement('canvas');
+    c.width = Math.ceil(w * dpr); c.height = Math.ceil(h * dpr);
+    const g = c.getContext('2d');
+    g.setTransform(dpr, 0, 0, dpr, (w / 2) * dpr, (h / 2) * dpr);
+    paint(g);
+    const f = document.createElement('canvas');
+    f.width = c.width; f.height = c.height;
+    const fg = f.getContext('2d');
+    fg.drawImage(c, 0, 0);
+    fg.globalCompositeOperation = 'source-in';
+    fg.fillStyle = '#ffffff'; fg.fillRect(0, 0, f.width, f.height);
+    return { img: c, flash: f, w, h };
+  }
+  function makeGlow(col) {
+    const c = document.createElement('canvas');
+    c.width = c.height = 64;
+    const g = c.getContext('2d');
+    const rg = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    rg.addColorStop(0, col + 'aa'); rg.addColorStop(1, col + '00');
+    g.fillStyle = rg; g.fillRect(0, 0, 64, 64);
+    return c;
+  }
+
+  const SPR = {
+    // magenta interceptor: chains and loops
+    drone: makeSprite(40, 36, (g) => {
+      g.fillStyle = lin(g, 0, -16, 0, 16, [[0, '#86198f'], [0.5, '#e879f9'], [1, '#86198f']]);
+      poly(g, [[-2, -4], [9, -16], [15, -15], [11, -3]]); g.fill();
+      poly(g, [[-2, 4], [9, 16], [15, 15], [11, 3]]); g.fill();
+      g.strokeStyle = 'rgba(250,232,255,0.75)'; g.lineWidth = 1;
+      g.beginPath(); g.moveTo(-2, -4); g.lineTo(9, -16); g.moveTo(-2, 4); g.lineTo(9, 16); g.stroke();
+      g.fillStyle = lin(g, 0, -7, 0, 7, [[0, '#fae8ff'], [0.45, '#d946ef'], [1, '#581c87']]);
+      poly(g, [[-16, 0], [-7, -6], [9, -6], [14, -2], [14, 2], [9, 6], [-7, 6]]); g.fill();
+      g.strokeStyle = 'rgba(40,0,50,0.6)'; g.stroke();
+      g.strokeStyle = 'rgba(88,28,135,0.7)';
+      g.beginPath(); g.moveTo(3, -5.5); g.lineTo(3, 5.5); g.stroke();
+      const eye = g.createRadialGradient(-8, -1, 0, -7, 0, 4);
+      eye.addColorStop(0, '#fef9c3'); eye.addColorStop(1, '#f59e0b');
+      g.fillStyle = eye; g.beginPath(); g.ellipse(-7, 0, 3.6, 2.4, 0, 0, TAU); g.fill();
+    }),
+    // lime arrowhead: V wedges and swoops
+    dart: makeSprite(40, 34, (g) => {
+      g.fillStyle = lin(g, 0, -13, 0, 13, [[0, '#d9f99d'], [0.5, '#65a30d'], [1, '#1a2e05']]);
+      poly(g, [[-18, 0], [-4, -5], [8, -13], [14, -13], [9, -4], [15, 0], [9, 4], [14, 13], [8, 13], [-4, 5]]); g.fill();
+      g.strokeStyle = 'rgba(26,46,5,0.75)'; g.lineWidth = 1; g.stroke();
+      g.fillStyle = 'rgba(247,254,231,0.55)';
+      poly(g, [[-16, 0], [-2, -2.4], [10, -1.4], [10, 1.4], [-2, 2.4]]); g.fill();
+      g.fillStyle = '#0f172a'; g.beginPath(); g.ellipse(-5, 0, 3.4, 1.9, 0, 0, TAU); g.fill();
+      g.fillStyle = 'rgba(186,230,253,0.8)'; g.beginPath(); g.ellipse(-6, -0.6, 1.4, 0.7, 0, 0, TAU); g.fill();
+      g.fillStyle = '#f43f5e';
+      g.beginPath(); g.arc(12, -12, 1.6, 0, TAU); g.arc(12, 12, 1.6, 0, TAU); g.fill();
+    }),
+    // yellow hornet with pincers: dives at you
+    diver: makeSprite(42, 36, (g) => {
+      g.fillStyle = 'rgba(254,240,138,0.35)';
+      g.beginPath(); g.ellipse(5, -10, 10, 4, -0.5, 0, TAU); g.fill();
+      g.beginPath(); g.ellipse(5, 10, 10, 4, 0.5, 0, TAU); g.fill();
+      const body = [[-12, 0], [-2, -8], [10, -6], [16, 0], [10, 6], [-2, 8]];
+      g.save();
+      poly(g, body);
+      g.fillStyle = lin(g, 0, -8, 0, 8, [[0, '#fef9c3'], [0.5, '#facc15'], [1, '#854d0e']]);
+      g.fill(); g.clip();
+      g.fillStyle = 'rgba(66,32,6,0.6)'; g.fillRect(2, -10, 3, 20); g.fillRect(8, -10, 3, 20);
+      g.restore();
+      poly(g, body); g.strokeStyle = 'rgba(66,32,6,0.75)'; g.lineWidth = 1; g.stroke();
+      g.strokeStyle = '#fde047'; g.lineWidth = 2.2; g.lineCap = 'round';
+      g.beginPath(); g.moveTo(-9, -4); g.quadraticCurveTo(-18, -8, -19, -1); g.stroke();
+      g.beginPath(); g.moveTo(-9, 4); g.quadraticCurveTo(-18, 8, -19, 1); g.stroke();
+      g.fillStyle = '#dc2626';
+      g.beginPath(); g.arc(-6, -3.2, 1.8, 0, TAU); g.arc(-6, 3.2, 1.8, 0, TAU); g.fill();
+    }),
+    // small rose hunter: summoned by the boss
+    swarm: makeSprite(30, 26, (g) => {
+      g.fillStyle = lin(g, 0, -9, 0, 9, [[0, '#ffe4e6'], [0.5, '#fb7185'], [1, '#881337']]);
+      poly(g, [[-13, 0], [4, -9], [11, -6], [8, 0], [11, 6], [4, 9]]); g.fill();
+      g.strokeStyle = 'rgba(76,5,25,0.75)'; g.lineWidth = 1; g.stroke();
+      g.fillStyle = '#fff1f2'; g.beginPath(); g.arc(-3, 0, 2.6, 0, TAU); g.fill();
+    }),
+    // armoured spiked mine: the wall
+    pod: makeSprite(40, 40, (g) => {
+      g.fillStyle = '#4c1d95';
+      for (let i = 0; i < 4; i++) {
+        g.save(); g.rotate(i * TAU / 4 + TAU / 8);
+        poly(g, [[11, -4], [19, 0], [11, 4]]); g.fill();
+        g.restore();
+      }
+      const rg = g.createRadialGradient(-4, -5, 1, 0, 0, 15);
+      rg.addColorStop(0, '#ede9fe'); rg.addColorStop(0.5, '#8b5cf6'); rg.addColorStop(1, '#2e1065');
+      g.fillStyle = rg;
+      g.beginPath();
+      for (let i = 0; i < 8; i++) { const a = i / 8 * TAU + TAU / 16; g[i ? 'lineTo' : 'moveTo'](Math.cos(a) * 14, Math.sin(a) * 14); }
+      g.closePath(); g.fill();
+      g.strokeStyle = 'rgba(46,16,101,0.85)'; g.lineWidth = 1.2; g.stroke();
+      g.strokeStyle = 'rgba(46,16,101,0.55)';
+      g.beginPath(); g.moveTo(-13, 0); g.lineTo(13, 0); g.moveTo(0, -13); g.lineTo(0, 13); g.stroke();
+      g.fillStyle = '#1e1b4b'; g.beginPath(); g.arc(0, 0, 5.5, 0, TAU); g.fill();
+    }),
+    // orange gun platform (turret and core are drawn live on top)
+    gunner: makeSprite(50, 46, (g) => {
+      g.fillStyle = lin(g, 0, -22, 0, 22, [[0, '#c2410c'], [0.5, '#431407'], [1, '#c2410c']]);
+      poly(g, [[8, -12], [23, -21], [20, -7]]); g.fill();
+      poly(g, [[8, 12], [23, 21], [20, 7]]); g.fill();
+      g.fillStyle = lin(g, 0, -15, 0, 15, [[0, '#fed7aa'], [0.4, '#f97316'], [1, '#7c2d12']]);
+      rrect(g, -18, -14, 36, 28, 7); g.fill();
+      g.strokeStyle = 'rgba(67,20,7,0.75)'; g.lineWidth = 1.2; g.stroke();
+      g.fillStyle = 'rgba(124,45,18,0.75)';
+      rrect(g, -14, -19, 24, 6, 3); g.fill();
+      rrect(g, -14, 13, 24, 6, 3); g.fill();
+      g.fillStyle = '#431407';
+      for (let i = 0; i < 3; i++) g.fillRect(8 + i * 3.2, -7, 1.6, 14);
+      g.fillStyle = '#7c2d12'; g.beginPath(); g.arc(-3, 0, 8, 0, TAU); g.fill();
+    }),
+  };
+  const GLOW = {
+    drone: makeGlow('#d946ef'), dart: makeGlow('#84cc16'), diver: makeGlow('#facc15'),
+    swarm: makeGlow('#fb7185'), pod: makeGlow('#8b5cf6'), gunner: makeGlow('#f97316'),
+  };
+  const TAIL = { drone: 14, dart: 14, diver: 15, swarm: 9, gunner: 19 };
+
+  // ---------- audio (tiny synth, no assets) ----------
+  let actx = null, noiseBuf = null, muted = false;
+  function ac() {
+    const C = window.AudioContext || window.webkitAudioContext;
+    if (!C) return null;
+    if (!actx) actx = new C();
+    if (actx.state === 'suspended') actx.resume();
+    return actx;
+  }
+  function tone(f1, f2, dur, type, vol) {
+    if (muted) return;
+    const a = ac(); if (!a) return;
+    const o = a.createOscillator(), g = a.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(f1, a.currentTime);
+    o.frequency.exponentialRampToValueAtTime(Math.max(20, f2), a.currentTime + dur);
+    g.gain.setValueAtTime(vol, a.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.0001, a.currentTime + dur);
+    o.connect(g); g.connect(a.destination);
+    o.start(); o.stop(a.currentTime + dur);
+  }
+  function boom(dur, vol, cut) {
+    if (muted) return;
+    const a = ac(); if (!a) return;
+    if (!noiseBuf) {
+      noiseBuf = a.createBuffer(1, Math.floor(a.sampleRate * 0.6), a.sampleRate);
+      const d = noiseBuf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length);
+    }
+    const s = a.createBufferSource(), f = a.createBiquadFilter(), g = a.createGain();
+    s.buffer = noiseBuf; f.type = 'lowpass'; f.frequency.value = cut;
+    g.gain.setValueAtTime(vol, a.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.0001, a.currentTime + dur);
+    s.connect(f); f.connect(g); g.connect(a.destination);
+    s.start(); s.stop(a.currentTime + dur);
+  }
+
+  // ---------- input ----------
+  const keys = new Set();
+  let firing = false, charge = 0, pointer = null;
+
+  // the game-over screen holds for RESTART_DELAY before any input can restart,
+  // so a held/queued shot cannot instantly restart the run
+  function canRestart() {
+    return state === 'title' || (state === 'over' && overT >= RESTART_DELAY);
+  }
+
+  addEventListener('keydown', (e) => {
+    if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code)) e.preventDefault();
+    if (e.repeat) return;
+    keys.add(e.code);
+    if (canRestart() && (e.code === 'Space' || e.code === 'KeyZ' || e.code === 'KeyJ' ||
+                         e.code === 'Enter' || e.code === 'NumpadEnter')) {
+      startRun(); return;
+    }
+    if (e.code === 'Space' || e.code === 'KeyZ' || e.code === 'KeyJ') {
+      if (state === 'over') return;                      // still shooting: ignore, do not restart
+      firing = true; charge = 0; shoot();                // instant tap shot
+    } else if (e.code === 'Enter' || e.code === 'NumpadEnter') {
+      if (state === 'over') return;
+      state = state === 'paused' ? 'playing' : 'paused';
+    } else if (e.code === 'KeyP' || e.code === 'Escape') {
+      if (state === 'playing') state = 'paused'; else if (state === 'paused') state = 'playing';
+    } else if (e.code === 'KeyM') {
+      muted = !muted;
+    }
+  });
+  addEventListener('keyup', (e) => {
+    keys.delete(e.code);
+    if ((e.code === 'Space' || e.code === 'KeyZ' || e.code === 'KeyJ') && firing) {
+      firing = false;
+      if (state === 'playing' && charge >= 0.30) chargedShot();
+      charge = 0;
+    }
+  });
+  addEventListener('blur', () => { if (state === 'playing') state = 'paused'; });
+
+  cvs.addEventListener('pointerdown', (e) => {
+    cvs.setPointerCapture(e.pointerId);
+    movePointer(e);
+    pointer = true;
+    if (canRestart()) { startRun(); return; }
+    if (state === 'playing') { firing = true; charge = 0; shoot(); }
+  });
+  cvs.addEventListener('pointermove', (e) => { if (pointer) movePointer(e); });
+  const endPointer = () => {
+    if (!pointer) return;
+    pointer = null;
+    if (firing && state === 'playing' && charge >= 0.30) chargedShot();
+    firing = false; charge = 0;
+  };
+  cvs.addEventListener('pointerup', endPointer);
+  cvs.addEventListener('pointercancel', endPointer);
+  function movePointer(e) {
+    const r = cvs.getBoundingClientRect();
+    touchTarget = { x: (e.clientX - r.left) * (W / r.width), y: (e.clientY - r.top) * (H / r.height) };
+  }
+  let touchTarget = null;
+
+  // ---------- world state ----------
+  const RESTART_DELAY = 5.0;
+  let state = 'title';
+  let score = 0, best = store.get('starbreak.best'), wave = 1;
+  let player, bullets, ebullets, enemies, parts, pickups, floats;
+  let sched, schedI, waveT, interT, overT, banner, shake, stars, nebula, rocks;
+
+  function makeStars() {
+    stars = [];
+    const layers = [{ n: 80, s: 26, r: 0.8, a: 0.35 }, { n: 55, s: 62, r: 1.4, a: 0.6 }, { n: 30, s: 132, r: 2.1, a: 0.95 }];
+    layers.forEach((L, li) => {
+      for (let i = 0; i < L.n; i++) stars.push({ x: rnd(0, W), y: rnd(0, H), s: L.s, r: L.r, a: L.a, l: li });
+    });
+    nebula = [];
+    for (let i = 0; i < 4; i++) nebula.push({ x: rnd(0, W), y: rnd(60, H - 60), r: rnd(150, 300), hue: [210, 268, 190, 320][i], s: rnd(6, 14) });
+    rocks = [];
+    for (let i = 0; i < 6; i++) rocks.push({ x: rnd(0, W), y: rnd(30, H - 30), rx: rnd(26, 78), ry: rnd(18, 52), s: rnd(30, 58), a: rnd(0.05, 0.13) });
+  }
+
+  function resetPlayer(full) {
+    player = {
+      x: full ? 130 : player.spawnX, y: full ? H / 2 : player.spawnY,
+      r: 12, cool: 0, inv: full ? 1.2 : 2.2, lives: full ? 3 : player.lives,
+      level: full ? 1 : Math.max(1, player.level - 1), spawnX: 130, spawnY: H / 2,
+    };
+  }
+
+  function startRun() {
+    score = 0; wave = 1;
+    bullets = []; ebullets = []; enemies = []; parts = []; pickups = []; floats = [];
+    shake = 0; banner = null; interT = 0; overT = 0; charge = 0; firing = false;
+    player = { x: 0, y: 0, lives: 3, level: 1, spawnX: 130, spawnY: H / 2 };
+    resetPlayer(true);
+    sched = buildWave(wave); schedI = 0; waveT = 0;
+    banner = { text: 'WAVE 1  ·  ' + waveName(1), t: 1.8 };
+    state = 'playing';
+  }
+
+  // ---------- waves ----------
+  // Every wave has its own fixed choreography, so each one can be learned.
+  // After the last script the cycle repeats, flown faster, with longer chains
+  // and angrier guns.
+  //
+  // Formations: snake (sine chain), vee (wedge, leader fires), swoop (U-turn,
+  // top/bottom), gunners (two gun platforms), loop (chain that loops), pincer
+  // (hornets diving from both corners), wall (rippling mines), boss.
+  //   mx: true   -> mirrored: the formation comes in from BEHIND (left edge)
+  //   drop: 'P'  -> clear the whole formation for a gun upgrade capsule
+  //   drop: 'R'  -> ...or for a rear-gun capsule
+  const WAVES = [
+    { name: 'FIRST CONTACT', list: [
+      { at: 0.8,  f: 'snake',   y: 140, n: 6 },
+      { at: 3.6,  f: 'snake',   y: 400, n: 6, flip: true },
+      { at: 7.4,  f: 'vee',     y: 270, n: 5, drop: 'P' },
+      { at: 11.2, f: 'swoop',   top: true,  n: 5 },
+      { at: 12.4, f: 'swoop',   top: false, n: 5, drop: 'P' },
+      { at: 17.4, f: 'gunners', drop: 'P' },
+      { at: 19.0, f: 'loop',    y: 330, n: 6 },
+      { at: 23.6, f: 'pincer',  n: 3 },
+      { at: 27.0, f: 'wall',    n: 6, drop: 'P' },
+      { at: 31.5, f: 'boss' },
+    ] },
+    { name: 'FLANKERS', list: [                          // introduces attacks from behind
+      { at: 0.8,  f: 'vee',     y: 150, n: 5, drop: 'R' },  // hands you the rear gun first
+      { at: 3.5,  f: 'vee',     y: 390, n: 5 },
+      { at: 7.5,  f: 'snake',   y: 270, n: 7, mx: true },
+      { at: 11.5, f: 'gunners', drop: 'P' },
+      { at: 13.5, f: 'swoop',   top: true, n: 5, mx: true },
+      { at: 17.0, f: 'loop',    y: 330, n: 6 },
+      { at: 21.0, f: 'pincer',  n: 3, mx: true },
+      { at: 25.0, f: 'snake',   y: 130, n: 6 },
+      { at: 25.0, f: 'snake',   y: 410, n: 6, flip: true, mx: true },
+      { at: 30.5, f: 'boss' },
+    ] },
+    { name: 'CROSSFIRE', list: [                         // front and back at the same time
+      { at: 0.8,  f: 'snake',   y: 140, n: 6 },
+      { at: 0.8,  f: 'snake',   y: 400, n: 6, flip: true, mx: true },
+      { at: 5.5,  f: 'wall',    n: 6, drop: 'P' },
+      { at: 10.0, f: 'swoop',   top: true,  n: 5 },
+      { at: 10.0, f: 'swoop',   top: false, n: 5, mx: true },
+      { at: 15.0, f: 'gunners', drop: 'R' },
+      { at: 17.0, f: 'loop',    y: 330, n: 6, mx: true },
+      { at: 21.0, f: 'vee',     y: 270, n: 7, mx: true },
+      { at: 24.0, f: 'pincer',  n: 3 },
+      { at: 28.5, f: 'boss' },
+    ] },
+    { name: 'GAUNTLET', list: [
+      { at: 0.8,  f: 'wall',    n: 5, drop: 'P' },
+      { at: 3.5,  f: 'swoop',   top: true,  n: 5 },
+      { at: 4.7,  f: 'swoop',   top: false, n: 5 },
+      { at: 8.5,  f: 'loop',    y: 200, n: 6 },
+      { at: 8.5,  f: 'loop',    y: 410, n: 6, mx: true },
+      { at: 13.5, f: 'gunners', drop: 'R' },
+      { at: 15.0, f: 'pincer',  n: 3, mx: true },
+      { at: 19.0, f: 'snake',   y: 270, n: 8 },
+      { at: 22.5, f: 'vee',     y: 140, n: 5, mx: true },
+      { at: 22.5, f: 'vee',     y: 400, n: 5 },
+      { at: 27.0, f: 'wall',    n: 6, mx: true, drop: 'P' },
+      { at: 31.5, f: 'boss' },
+    ] },
+    { name: 'STORM', list: [
+      { at: 0.8,  f: 'pincer',  n: 3 },
+      { at: 2.6,  f: 'pincer',  n: 3, mx: true },
+      { at: 6.5,  f: 'vee',     y: 270, n: 7, drop: 'R' },
+      { at: 9.5,  f: 'snake',   y: 120, n: 6 },
+      { at: 9.5,  f: 'snake',   y: 270, n: 6, mx: true },
+      { at: 9.5,  f: 'snake',   y: 420, n: 6, flip: true },
+      { at: 14.5, f: 'gunners', drop: 'P' },
+      { at: 16.5, f: 'swoop',   top: true,  n: 5, mx: true },
+      { at: 16.5, f: 'swoop',   top: false, n: 5 },
+      { at: 21.5, f: 'loop',    y: 330, n: 6 },
+      { at: 22.1, f: 'loop',    y: 210, n: 6, mx: true },
+      { at: 26.5, f: 'wall',    n: 7, mx: true, drop: 'P' },
+      { at: 31.0, f: 'boss' },
+    ] },
+  ];
+  const waveName = (n) => WAVES[(n - 1) % WAVES.length].name;
+  const KIND = {
+    drone:  { r: 13, hp: 1, score: 100 },
+    dart:   { r: 13, hp: 1, score: 150 },
+    diver:  { r: 13, hp: 1, score: 160 },
+    swarm:  { r: 10, hp: 1, score: 120 },
+    pod:    { r: 14, hp: 2, score: 180 },
+    gunner: { r: 19, hp: 4, score: 320 },
+    boss:   { r: 44, hp: 1, score: 0 },
+  };
+  // A formation is tracked as a group: destroy every ship in it for a bonus
+  // (and, for formations with a `drop`, a P or R capsule).
+  const group = (total, drop) => ({ total, alive: total, killed: 0, drop: drop || null, x: 0, y: 0 });
+
+  function buildWave(n) {
+    const cycle = Math.floor((n - 1) / WAVES.length);    // how many times we've looped the scripts
+    const sp = Math.min(1.45, 1 + 0.035 * (n - 1) + 0.08 * cycle);   // speed multiplier
+    const ex = Math.min(3, Math.floor((n - 1) / 3) + cycle);          // extra ships per chain
+    const rate = Math.max(0.95, 1.7 - 0.08 * (n - 1));                // gunner reload
+    const out = [];
+    // wy: where a from-behind formation appears, for the warning arrow
+    const add = (at, kind, move, o, g) => out.push({ at, kind, move, o, g, wy: o.mx ? (o.pts ? o.pts[0][1] : o.y0) : null });
+    for (const f of WAVES[(n - 1) % WAVES.length].list) {
+      const mx = !!f.mx;
+      if (f.f === 'snake') {
+        const c = f.n + ex, g = group(c, f.drop);
+        for (let k = 0; k < c; k++) add(f.at + k * 0.3, 'drone', 'sine', { mx, y0: f.y, amp: f.flip ? -70 : 70, v: 150 * sp, freq: 2.2 * sp }, g);
+      } else if (f.f === 'vee') {
+        const c = f.n + (ex >= 2 ? 2 : 0), mid = (c - 1) / 2, g = group(c, f.drop);
+        for (let i = 0; i < c; i++) {
+          add(f.at, 'dart', 'line', { mx, x0: W + 40 + Math.abs(i - mid) * 40, y0: f.y + (i - mid) * 38, v: 170 * sp, shots: i === mid && n >= 2 ? 1 : 0 }, g);
+        }
+      } else if (f.f === 'swoop') {
+        const c = f.n + ex, g = group(c, f.drop);
+        const P = [[W + 40, 80], [130, 60], [130, 340], [W + 80, 330]];
+        const pts = f.top ? P : P.map(([x, y]) => [x, H - y]);
+        for (let k = 0; k < c; k++) add(f.at + k * 0.3, 'dart', 'bez', { mx, pts, dur: 5.0 / sp }, g);
+      } else if (f.f === 'gunners') {
+        const g = group(2, f.drop);
+        add(f.at, 'gunner', 'hold', { y0: 130, holdX: 720, leave: 8, rate }, g);
+        add(f.at + 0.5, 'gunner', 'hold', { y0: H - 130, holdX: 770, leave: 8, rate }, g);
+      } else if (f.f === 'loop') {
+        const c = f.n + ex, g = group(c, f.drop);
+        for (let k = 0; k < c; k++) add(f.at + k * 0.3, 'drone', 'loop', { mx, y0: f.y, loopX: 540, R: 85, v: 210 * sp }, g);
+      } else if (f.f === 'pincer') {
+        const c = f.n + Math.min(2, ex), g = group(c * 2, f.drop);
+        for (let k = 0; k < c; k++) {
+          for (const s of [-1, 1]) {
+            add(f.at + k * 0.5, 'diver', 'dive', {
+              mx, x0: mx ? -30 : W + 30, y0: H / 2 + s * (H / 2 - 60),
+              vx: (mx ? 170 : -170) * sp, vy: -s * 30, diveAt: 1.2, dsp: 330 * sp,
+            }, g);
+          }
+        }
+      } else if (f.f === 'wall') {
+        const c = f.n, g = group(c, f.drop);
+        for (let i = 0; i < c; i++) add(f.at, 'pod', 'sine', { mx, y0: 70 + i * (H - 140) / (c - 1), amp: 16, v: 95 * sp, freq: 2.4, ph: i * 0.7 }, g);
+      } else if (f.f === 'boss') {
+        add(f.at, 'boss', 'boss', { x0: W + 70, holdX: W - 104, ph: 0 }, null);
+      }
+    }
+    return out.sort((a, b) => a.at - b.at);
+  }
+
+  function spawn(kind, move, o, grp) {
+    const k = KIND[kind];
+    const e = {
+      kind, move, o, grp: grp || null, t: 0, dead: false, flash: 0,
+      x: o.x0 != null ? o.x0 : W + 40, y: o.y0 != null ? o.y0 : H / 2,
+      vx: o.vx != null ? o.vx : o.mx ? 100 : -100, vy: o.vy || 0,
+      r: k.r, hp: k.hp, score: k.score, shots: o.shots || 0,
+    };
+    if (kind === 'gunner') e.fire = 0.9;
+    if (kind === 'boss') {
+      const hp = 46 + 14 * wave;
+      Object.assign(e, { hp, maxHp: hp, score: 1500 + 500 * wave, fire: 2.0, summon: 5.5, boss: true });
+    }
+    e.ang = Math.atan2(e.vy, e.vx);
+    moveEnemy(e, 0);
+    enemies.push(e);
+  }
+
+  function bez(p, u) {
+    const a = 1 - u, b0 = a * a * a, b1 = 3 * a * a * u, b2 = 3 * a * u * u, b3 = u * u * u;
+    return [b0 * p[0][0] + b1 * p[1][0] + b2 * p[2][0] + b3 * p[3][0],
+            b0 * p[0][1] + b1 * p[1][1] + b2 * p[2][1] + b3 * p[3][1]];
+  }
+
+  // Positions each enemy along its path. Velocity is derived afterwards from the
+  // position change, so every ship can bank to face where it is going.
+  function moveEnemy(e, dt) {
+    const o = e.o, t = e.t;
+    // paths are written for a right-to-left entry; mirrored formations flip x
+    const X = (x) => o.mx ? W - x : x;
+    switch (e.move) {
+      case 'sine':
+        e.x = X(W + 40 - o.v * t);
+        e.y = o.y0 + Math.sin(t * o.freq + (o.ph || 0)) * o.amp;
+        break;
+      case 'line':
+        e.x = X(o.x0 - o.v * t);
+        e.y = o.y0;
+        break;
+      case 'bez':
+        if (t < o.dur) { const p = bez(o.pts, t / o.dur); e.x = X(p[0]); e.y = p[1]; }
+        else { e.x += e.vx * dt; e.y += e.vy * dt; }   // coast out along the exit direction
+        break;
+      case 'loop': {
+        const t1 = (W + 40 - o.loopX) / o.v, t2 = TAU * o.R / o.v;
+        let x;
+        if (t < t1) { x = W + 40 - o.v * t; e.y = o.y0; }
+        else if (t < t1 + t2) {
+          const th = (t - t1) / t2 * TAU;
+          x = o.loopX - o.R * Math.sin(th);
+          e.y = o.y0 - o.R + o.R * Math.cos(th);
+        } else { x = o.loopX - o.v * (t - t1 - t2); e.y = o.y0; }
+        e.x = X(x);
+        break;
+      }
+      case 'dive':
+        if (!e.dived && t >= o.diveAt) {
+          e.dived = true;
+          const a = Math.atan2(player.y - e.y, player.x - e.x);
+          e.vx = Math.cos(a) * o.dsp; e.vy = Math.sin(a) * o.dsp;
+        } else if (!e.dived) {
+          e.vy *= (1 - 1.5 * dt);
+        }
+        e.x += e.vx * dt; e.y += e.vy * dt;
+        break;
+      case 'homing':
+        if (t < 9) {
+          // light homing so they stay dangerous
+          const cur = Math.atan2(e.vy, e.vx);
+          const diff = wrapAng(Math.atan2(player.y - e.y, player.x - e.x) - cur);
+          const na = cur + clamp(diff, -1.1 * dt, 1.1 * dt);
+          e.vx = Math.cos(na) * o.sp; e.vy = Math.sin(na) * o.sp;
+        } else {
+          e.vx = -330; e.vy = -30;   // give up and exit so the wave can end
+        }
+        e.x += e.vx * dt; e.y += e.vy * dt;
+        break;
+      case 'hold':
+        if (t < o.leave) {
+          e.x = e.x > o.holdX ? Math.max(o.holdX, e.x - 160 * dt) : o.holdX;
+          e.y = o.y0 + Math.sin(t * 1.5) * 22;
+        } else {
+          e.x -= 240 * dt;
+        }
+        break;
+      case 'boss':
+        e.x = e.x > o.holdX ? Math.max(o.holdX, e.x - 70 * dt) : o.holdX;
+        e.y = H / 2 + Math.sin(t * 0.9 + o.ph) * (H / 2 - 90);
+        break;
+    }
+  }
+
+  // called once when an enemy leaves play, killed or escaped
+  function leaveGroup(e, killed) {
+    const g = e.grp;
+    if (!g) return;
+    g.alive--;
+    if (killed) { g.killed++; g.x = e.x; g.y = e.y; }
+    if (g.alive === 0 && g.killed === g.total && g.total > 1) {
+      const bonus = 100 * g.total;
+      score += bonus;
+      floats.push({ x: g.x, y: g.y, text: 'FORMATION +' + bonus, t: 1.4 });
+      tone(700, 1400, 0.16, 'triangle', 0.05);
+      if (g.drop) pickups.push({ type: g.drop, x: g.x, y: g.y, vx: -70, t: 0, dead: false });
+    }
+  }
+
+  // ---------- shooting ----------
+  function shoot() {
+    if (state !== 'playing' || player.cool > 0) return;
+    const lvl = player.level;
+    player.cool = lvl >= 3 ? 0.13 : lvl === 2 ? 0.15 : 0.17;
+    const lines = lvl === 1 ? [[0, 0]] : lvl === 2 ? [[0, -7], [0, 7]] : [[0, 0], [-6, -8], [6, 8]];
+    for (const [dy, oy] of lines) {
+      bullets.push({ x: player.x + 18, y: player.y + oy, vx: 620 + dy * 6, vy: dy * 2.2, r: 3, dmg: 1, pierce: 0, dead: false, t: 0 });
+    }
+    // rear gun: one shot straight back, a spread of two from gun level 2 up
+    if (player.rear) {
+      const back = lvl === 1 ? [[0, 0]] : [[-9, -5], [9, 5]];
+      for (const [dy, oy] of back) {
+        bullets.push({ x: player.x - 16, y: player.y + oy, vx: -560, vy: dy * 6, r: 3, dmg: 1, pierce: 0, dead: false, t: 0, rear: true });
+      }
+    }
+    tone(880, 420, 0.07, 'square', 0.035);
+  }
+  function chargedShot() {
+    const p = clamp(charge / 1.5, 0, 1);
+    const r = 6 + p * 7;
+    bullets.push({ x: player.x + 22, y: player.y, vx: 540, vy: 0, r, dmg: 2 + Math.round(p * 4), pierce: 2 + Math.round(p * 3), dead: false, t: 0, big: true });
+    tone(240 + p * 260, 900 + p * 500, 0.22, 'sawtooth', 0.07);
+    shake = Math.max(shake, 3 + p * 4);
+    charge = 0;
+  }
+  function enemyShot(x, y, ang, sp, r) {
+    ebullets.push({ x, y, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, r: r || 4, dead: false, t: 0 });
+  }
+
+  // ---------- effects ----------
+  function burst(x, y, col, n, spd, life) {
+    for (let i = 0; i < n; i++) {
+      const a = rnd(0, TAU), s = rnd(spd * 0.25, spd);
+      parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: rnd(life * 0.5, life), max: life, col, r: rnd(1, 3.2) });
+    }
+  }
+  function killEnemy(e) {
+    e.dead = true;
+    score += e.score;
+    burst(e.x, e.y, e.boss ? '#ffd166' : '#ff8a5c', e.boss ? 90 : 16, e.boss ? 320 : 190, e.boss ? 1.3 : 0.6);
+    if (e.boss) {
+      boom(0.9, 0.28, 900); shake = 16;
+      burst(e.x, e.y, '#ffffff', 40, 480, 0.5);
+    } else {
+      boom(0.22, 0.10, 1400);
+    }
+    leaveGroup(e, true);
+  }
+  function hitPlayer() {
+    if (player.inv > 0) return;
+    player.lives--;
+    player.level = Math.max(1, player.level - 1);
+    burst(player.x, player.y, '#7dd3fc', 46, 300, 0.9);
+    boom(0.5, 0.2, 700);
+    shake = 14;
+    tone(320, 60, 0.4, 'square', 0.08);
+    if (player.lives < 0) {
+      state = 'over'; overT = 0;
+      firing = false; charge = 0;
+      banner = null;
+      if (score > best) { best = score; store.set('starbreak.best', best); }
+    } else {
+      resetPlayer(false);
+      banner = { text: 'GET READY', t: 1.4 };
+    }
+  }
+
+  // particles and pop-up text keep animating on the game-over screen
+  function stepEffects(dt) {
+    for (const p of parts) {
+      p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt;
+      p.vx *= (1 - 1.6 * dt); p.vy *= (1 - 1.6 * dt);
+    }
+    for (const f of floats) { f.t -= dt; f.y -= 28 * dt; }
+    parts = parts.filter(p => p.life > 0);
+    floats = floats.filter(f => f.t > 0);
+  }
+
+  // ---------- update ----------
+  function update(dt) {
+    // background always scrolls, even on the title screen
+    for (const s of stars) { s.x -= s.s * dt; if (s.x < -3) { s.x = W + 3; s.y = rnd(0, H); } }
+    for (const b of nebula) { b.x -= b.s * dt; if (b.x < -b.r) { b.x = W + b.r; b.y = rnd(60, H - 60); } }
+    for (const r of rocks) { r.x -= r.s * dt; if (r.x < -r.rx) { r.x = W + r.rx; r.y = rnd(30, H - 30); } }
+    if (shake > 0) shake = Math.max(0, shake - dt * 26);
+    if (banner) { banner.t -= dt; if (banner.t <= 0) banner = null; }
+
+    if (state === 'over') {
+      // run is done: let the wreck and in-flight shots keep moving while the screen holds
+      overT += dt;
+      for (const b of bullets) {
+        b.t += dt; b.x += b.vx * dt; b.y += b.vy * dt;
+        if (b.x > W + 40 || b.x < -40 || b.y < -20 || b.y > H + 20) b.dead = true;
+      }
+      for (const b of ebullets) {
+        b.t += dt; b.x += b.vx * dt; b.y += b.vy * dt;
+        if (b.x < -30 || b.x > W + 40 || b.y < -20 || b.y > H + 20) b.dead = true;
+      }
+      bullets = bullets.filter(b => !b.dead);
+      ebullets = ebullets.filter(b => !b.dead);
+      stepEffects(dt);
+      return;
+    }
+    if (state !== 'playing') return;
+
+    waveT += dt;
+    if (interT > 0) {
+      interT -= dt;
+      if (interT <= 0) { wave++; sched = buildWave(wave); schedI = 0; waveT = 0; banner = { text: 'WAVE ' + wave + '  ·  ' + waveName(wave), t: 1.8 }; }
+    } else {
+      while (schedI < sched.length && waveT >= sched[schedI].at) {
+        const s = sched[schedI++];
+        spawn(s.kind, s.move, s.o, s.g);
+      }
+      if (schedI >= sched.length && enemies.length === 0) {
+        interT = 2.4;
+        score += 500 * wave;
+        banner = { text: 'WAVE ' + wave + ' CLEARED', t: 2.2 };
+        tone(520, 900, 0.3, 'triangle', 0.05);
+      }
+    }
+
+    // player flight
+    const L = keys.has('ArrowLeft') || keys.has('KeyA'), R = keys.has('ArrowRight') || keys.has('KeyD');
+    const U = keys.has('ArrowUp') || keys.has('KeyW'), D = keys.has('ArrowDown') || keys.has('KeyS');
+    let ax = (R ? 1 : 0) - (L ? 1 : 0), ay = (D ? 1 : 0) - (U ? 1 : 0);
+    if (ax && ay) { ax *= 0.7071; ay *= 0.7071; }
+    const SP = 272;
+    if (pointer && touchTarget) {
+      const dx = touchTarget.x - player.x, dy = touchTarget.y - player.y;
+      const d = Math.hypot(dx, dy);
+      if (d > 4) { ax = dx / d; ay = dy / d; } else { ax = ay = 0; }
+    }
+    player.x = clamp(player.x + ax * SP * dt, 22, W - 22);
+    player.y = clamp(player.y + ay * SP * dt, 24, H - 24);
+    player.cool -= dt;
+    player.inv -= dt;
+    if (firing) charge += dt;
+
+    // auto-fire while dragging on touch
+    if (pointer && firing && player.cool <= 0 && charge < 0.30) shoot();
+
+    // player bullets
+    for (const b of bullets) {
+      b.t += dt; b.x += b.vx * dt; b.y += b.vy * dt;
+      if (b.x > W + 40 || b.x < -40 || b.y < -20 || b.y > H + 20) b.dead = true;
+    }
+    // enemy bullets
+    for (const b of ebullets) {
+      b.t += dt; b.x += b.vx * dt; b.y += b.vy * dt;
+      if (b.x < -30 || b.x > W + 40 || b.y < -20 || b.y > H + 20) b.dead = true;
+    }
+
+    // enemies
+    for (const e of enemies) {
+      e.t += dt;
+      if (e.flash > 0) e.flash -= dt;
+
+      const ox = e.x, oy = e.y;
+      moveEnemy(e, dt);
+      if (dt > 0) { e.vx = (e.x - ox) / dt; e.vy = (e.y - oy) / dt; }
+      if (e.vx * e.vx + e.vy * e.vy > 100) {
+        e.ang = wrapAng(e.ang + wrapAng(Math.atan2(e.vy, e.vx) - e.ang) * Math.min(1, dt * 12));
+      }
+
+      // formation leaders (V wedge) fire one aimed shot on the way in
+      if (e.shots > 0 && e.x < W - 170) {
+        e.shots--;
+        enemyShot(e.x - 14, e.y, Math.atan2(player.y - e.y, player.x - e.x), 235);
+        tone(340, 190, 0.08, 'square', 0.025);
+      }
+
+      if (e.kind === 'gunner') {
+        if (e.t < e.o.leave) {
+          e.fire -= dt;
+          if (e.fire <= 0 && e.x < W - 20) {
+            e.fire = e.o.rate;
+            for (const off of [-0.26, 0, 0.26]) enemyShot(e.x - 16, e.y, Math.atan2(player.y - e.y, player.x - e.x) + off, 232);
+            tone(300, 160, 0.09, 'square', 0.03);
+          }
+        }
+      } else if (e.kind === 'boss') {
+        e.fire -= dt;
+        if (e.fire <= 0) {
+          e.fire = Math.max(0.85, 1.7 - wave * 0.08);
+          const base = Math.atan2(player.y - e.y, player.x - e.x);
+          const n = 3 + Math.min(4, Math.floor(wave / 2));
+          for (let i = 0; i < n; i++) enemyShot(e.x - 30, e.y, base + (i - (n - 1) / 2) * 0.19, 250, 5);
+          tone(220, 120, 0.12, 'sawtooth', 0.04);
+        }
+        e.summon -= dt;
+        if (e.summon <= 0 && enemies.length < 22) {
+          // summons a little four-ship pincer of hunters from its prow
+          e.summon = 6.0;
+          const g = group(4, false);
+          for (const s of [-1, 1]) {
+            for (let k = 0; k < 2; k++) {
+              spawn('swarm', 'homing', { x0: e.x - 40, y0: e.y + s * (20 + k * 22), vx: -180, vy: s * (120 + k * 40), sp: 215 }, g);
+            }
+          }
+        }
+      }
+
+      // every non-boss enemy is guaranteed to leave the screen eventually, so a
+      // wave can always reach its "all cleared" state; escaped enemies score nothing
+      // (the t > 1 grace lets formations start just off either edge)
+      if (!e.boss && (e.t > 24 || e.y < -140 || e.y > H + 140 || ((e.x < -70 || e.x > W + 100) && e.t > 1))) {
+        e.dead = true;
+        leaveGroup(e, false);
+      }
+    }
+
+    // pickups
+    for (const p of pickups) {
+      p.t += dt; p.x += p.vx * dt; p.y += Math.sin(p.t * 3) * 26 * dt;
+      if (p.x < -30) p.dead = true;
+      if (Math.hypot(p.x - player.x, p.y - player.y) < 20) {
+        p.dead = true;
+        if (p.type === 'R') {
+          if (!player.rear) { player.rear = true; score += 250; floats.push({ x: p.x, y: p.y - 18, text: 'REAR GUN', t: 1.4 }); }
+          else score += 1000;
+        } else {
+          if (player.level < 3) { player.level++; score += 250; } else score += 1000;
+        }
+        tone(660, 1320, 0.18, 'triangle', 0.07);
+      }
+    }
+
+    // particles
+    stepEffects(dt);
+
+    // collisions: our bullets -> enemies
+    for (const b of bullets) {
+      if (b.dead) continue;
+      for (const e of enemies) {
+        if (e.dead) continue;
+        if (Math.hypot(b.x - e.x, b.y - e.y) < b.r + e.r) {
+          e.hp -= b.dmg; e.flash = 0.09;
+          burst(b.x, b.y, '#a5f3fc', 3, 130, 0.25);
+          if (e.hp <= 0) { killEnemy(e); }
+          if (b.pierce > 0) { b.pierce--; } else { b.dead = true; break; }
+        }
+      }
+    }
+    // collisions: enemy bullets & bodies -> player
+    if (player.inv <= 0) {
+      for (const b of ebullets) {
+        if (!b.dead && Math.hypot(b.x - player.x, b.y - player.y) < b.r + player.r) { b.dead = true; hitPlayer(); break; }
+      }
+      if (state === 'playing') {
+        for (const e of enemies) {
+          if (!e.dead && Math.hypot(e.x - player.x, e.y - player.y) < e.r + player.r) { killEnemy(e); hitPlayer(); break; }
+        }
+      }
+    }
+
+    bullets = bullets.filter(b => !b.dead);
+    ebullets = ebullets.filter(b => !b.dead);
+    enemies = enemies.filter(e => !e.dead);
+    pickups = pickups.filter(p => !p.dead);
+  }
+
+  // ---------- draw ----------
+  function drawBackground() {
+    ctx.fillStyle = '#04060a';
+    ctx.fillRect(0, 0, W, H);
+    for (const n of nebula) {
+      const g = ctx.createRadialGradient(n.x, n.y, 0, n.x, n.y, n.r);
+      g.addColorStop(0, 'hsla(' + n.hue + ',70%,45%,0.16)');
+      g.addColorStop(1, 'hsla(' + n.hue + ',70%,45%,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(n.x - n.r, n.y - n.r, n.r * 2, n.r * 2);
+    }
+    ctx.fillStyle = '#0b1220';
+    for (const r of rocks) {
+      ctx.save(); ctx.globalAlpha = r.a * 8; ctx.beginPath();
+      ctx.ellipse(r.x, r.y, r.rx, r.ry, 0, 0, TAU); ctx.fill(); ctx.restore();
+    }
+    for (const s of stars) {
+      ctx.globalAlpha = s.a;
+      ctx.fillStyle = s.l === 2 ? '#dbeafe' : '#93a7c4';
+      ctx.fillRect(s.x, s.y, s.r, s.r);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawShip(x, y, inv) {
+    ctx.save();
+    ctx.translate(x, y);
+    if (inv > 0 && Math.floor(inv * 12) % 2 === 0) ctx.globalAlpha = 0.35;
+    // engine flame
+    const f = 10 + Math.random() * 12;
+    const g = ctx.createLinearGradient(-16, 0, -16 - f, 0);
+    g.addColorStop(0, 'rgba(125,211,252,0.9)'); g.addColorStop(1, 'rgba(125,211,252,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.moveTo(-14, -4); ctx.lineTo(-14 - f, 0); ctx.lineTo(-14, 4); ctx.closePath(); ctx.fill();
+    // rear gun: twin amber barrels on the wing roots, pointing back
+    if (player.rear) {
+      ctx.fillStyle = '#b45309';
+      ctx.fillRect(-18, -11, 12, 3.4); ctx.fillRect(-18, 7.6, 12, 3.4);
+      ctx.fillStyle = '#fcd34d';
+      ctx.fillRect(-19, -10.6, 3, 2.6); ctx.fillRect(-19, 8, 3, 2.6);
+    }
+    // hull
+    ctx.fillStyle = '#e8f4ff';
+    ctx.beginPath();
+    ctx.moveTo(19, 0); ctx.lineTo(4, -7); ctx.lineTo(-12, -9); ctx.lineTo(-9, 0); ctx.lineTo(-12, 9); ctx.lineTo(4, 7);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#0ea5e9';
+    ctx.beginPath(); ctx.moveTo(6, -2); ctx.lineTo(19, 0); ctx.lineTo(6, 2); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#38bdf8';
+    ctx.beginPath(); ctx.arc(1, 0, 3.4, 0, TAU); ctx.fill();
+    // charge glow
+    if (charge > 0.12) {
+      const p = clamp(charge / 1.5, 0, 1);
+      ctx.globalAlpha = 0.25 + p * 0.55;
+      ctx.fillStyle = p >= 1 ? '#fde68a' : '#7dd3fc';
+      ctx.beginPath(); ctx.arc(21, 0, 3 + p * 9, 0, TAU); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // engine exhaust pointing along +x (the tail of a left-facing ship)
+  function flame(x, y, len, w, col) {
+    const g = ctx.createLinearGradient(x, 0, x + len, 0);
+    g.addColorStop(0, col); g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(x, y - w);
+    ctx.quadraticCurveTo(x + len * 0.55, y - w * 0.6, x + len, y);
+    ctx.quadraticCurveTo(x + len * 0.55, y + w * 0.6, x, y + w);
+    ctx.closePath(); ctx.fill();
+  }
+
+  function drawEnemy(e) {
+    if (e.boss) { drawBoss(e); return; }
+    const S = SPR[e.kind];
+    ctx.save();
+    ctx.translate(e.x, e.y);
+
+    // soft coloured halo
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = 0.32;
+    const gr = e.r * 2.4;
+    ctx.drawImage(GLOW[e.kind], -gr, -gr, gr * 2, gr * 2);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+
+    if (e.kind === 'pod') ctx.rotate(e.t * 2.2);
+    else if (e.kind !== 'gunner') ctx.rotate(e.ang - Math.PI);   // bank along the flight path
+
+    if (TAIL[e.kind]) {
+      const big = e.kind === 'gunner' ? 1.3 : e.kind === 'diver' && e.dived ? 1.6 : 1;
+      flame(TAIL[e.kind], 0, (8 + Math.random() * 7) * big, 3.2 * big, 'rgba(253,186,116,0.95)');
+    }
+    ctx.drawImage(e.flash > 0 ? S.flash : S.img, -S.w / 2, -S.h / 2, S.w, S.h);
+
+    if (e.kind === 'pod') {
+      const p = 0.5 + 0.5 * Math.sin(e.t * 6);
+      ctx.fillStyle = '#f472b6'; ctx.globalAlpha = 0.6 + p * 0.4;
+      ctx.beginPath(); ctx.arc(0, 0, 2.6 + p * 1.6, 0, TAU); ctx.fill();
+      ctx.globalAlpha = 1;
+    } else if (e.kind === 'diver' && !e.dived && e.t > e.o.diveAt - 0.45) {
+      // eyes flare red just before it dives: the tell
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.fillStyle = 'rgba(248,113,113,0.8)';
+      ctx.beginPath(); ctx.arc(-6, 0, 6 + Math.sin(e.t * 40) * 1.5, 0, TAU); ctx.fill();
+      ctx.globalCompositeOperation = 'source-over';
+    } else if (e.kind === 'gunner') {
+      // turret tracks the player; its core heats up before each volley
+      const a = Math.atan2(player.y - e.y, player.x - e.x);
+      ctx.save(); ctx.translate(-3, 0); ctx.rotate(a);
+      ctx.fillStyle = lin(ctx, 0, -3.5, 0, 3.5, [[0, '#fdba74'], [0.5, '#9a3412'], [1, '#431407']]);
+      ctx.fillRect(4, -3.2, 15, 6.4);
+      ctx.fillStyle = '#1c0a03'; ctx.fillRect(17, -2, 2.5, 4);
+      ctx.restore();
+      const heat = e.t < e.o.leave ? 1 - clamp(e.fire / 0.6, 0, 1) : 0;
+      ctx.fillStyle = e.flash > 0 ? '#ffffff' : '#fef3c7';
+      ctx.beginPath(); ctx.arc(-3, 0, 5, 0, TAU); ctx.fill();
+      if (heat > 0) {
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.fillStyle = 'rgba(251,146,60,' + (0.85 * heat) + ')';
+        ctx.beginPath(); ctx.arc(-3, 0, 5 + heat * 5, 0, TAU); ctx.fill();
+        ctx.globalCompositeOperation = 'source-over';
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawBoss(e) {
+    ctx.save();
+    ctx.translate(e.x, e.y);
+    const t = e.t;
+    const hullY = (x) => 40 * Math.sqrt(Math.max(0, 1 - ((x - 6) / 56) ** 2));
+
+    for (const y of [-22, 0, 22]) flame(58, y, 24 + Math.random() * 16, 7, 'rgba(251,146,60,0.9)');
+
+    // fins
+    ctx.fillStyle = lin(ctx, 0, -68, 0, 68, [[0, '#64748b'], [0.5, '#0f172a'], [1, '#64748b']]);
+    poly(ctx, [[-6, -32], [24, -66], [58, -62], [46, -26]]); ctx.fill();
+    poly(ctx, [[-6, 32], [24, 66], [58, 62], [46, 26]]); ctx.fill();
+    ctx.fillStyle = '#ef4444';
+    ctx.globalAlpha = 0.5 + 0.5 * Math.sin(t * 3);
+    ctx.beginPath(); ctx.arc(52, -61, 2.2, 0, TAU); ctx.arc(52, 61, 2.2, 0, TAU); ctx.fill();
+    ctx.globalAlpha = 1;
+
+    // hull
+    ctx.fillStyle = lin(ctx, 0, -40, 0, 40, [[0, '#e2e8f0'], [0.35, '#94a3b8'], [1, '#1e293b']]);
+    ctx.beginPath(); ctx.ellipse(6, 0, 56, 40, 0, 0, TAU); ctx.fill();
+    ctx.strokeStyle = 'rgba(15,23,42,0.75)'; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.strokeStyle = 'rgba(15,23,42,0.5)'; ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    for (const x of [16, 32, 46]) { const h = hullY(x); ctx.moveTo(x, -h + 2); ctx.lineTo(x, h - 2); }
+    ctx.stroke();
+
+    // prow armour
+    ctx.fillStyle = lin(ctx, -66, 0, -10, 0, [[0, '#94a3b8'], [1, '#334155']]);
+    poly(ctx, [[-66, 0], [-44, -26], [-16, -33], [-24, 0], [-16, 33], [-44, 26]]); ctx.fill();
+    ctx.strokeStyle = 'rgba(15,23,42,0.8)'; ctx.stroke();
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(-52, -19, 12, 4); ctx.fillRect(-52, 15, 12, 4);
+
+    // running lights chase along the spine
+    for (let i = 0; i < 5; i++) {
+      const x = -4 + i * 12;
+      ctx.fillStyle = (Math.floor(t * 6) - i) % 5 === 0 ? '#67e8f9' : '#1e3a5f';
+      ctx.beginPath(); ctx.arc(x, -hullY(x) + 7, 2, 0, TAU); ctx.fill();
+    }
+
+    // reactor core
+    const p = 0.5 + 0.5 * Math.sin(t * 5);
+    const cg = ctx.createRadialGradient(-30, 0, 0, -30, 0, 20);
+    cg.addColorStop(0, '#fff1f2'); cg.addColorStop(0.35, '#ef4444'); cg.addColorStop(1, 'rgba(239,68,68,0)');
+    ctx.fillStyle = cg;
+    ctx.beginPath(); ctx.arc(-30, 0, 14 + p * 5, 0, TAU); ctx.fill();
+
+    if (e.flash > 0) {
+      ctx.globalAlpha = 0.55; ctx.fillStyle = '#ffffff';
+      ctx.beginPath(); ctx.ellipse(6, 0, 56, 40, 0, 0, TAU); ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+
+    // health bar
+    ctx.fillStyle = 'rgba(2,6,12,0.7)'; ctx.fillRect(-46, -e.r - 30, 92, 6);
+    ctx.fillStyle = '#f87171'; ctx.fillRect(-46, -e.r - 30, 92 * clamp(e.hp / e.maxHp, 0, 1), 6);
+    ctx.restore();
+  }
+
+  function draw() {
+    ctx.save();
+    if (shake > 0) ctx.translate(rnd(-shake, shake) * 0.4, rnd(-shake, shake) * 0.4);
+    drawBackground();
+
+    // pickups
+    // P = gun upgrade (cyan), R = rear gun (amber)
+    for (const p of pickups) {
+      const rear = p.type === 'R';
+      ctx.save(); ctx.translate(p.x, p.y);
+      ctx.shadowBlur = 12; ctx.shadowColor = rear ? '#f59e0b' : '#22d3ee';
+      ctx.fillStyle = rear ? '#fbbf24' : '#22d3ee';
+      rrect(ctx, -9, -9, 18, 18, 4); ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = rear ? '#451a03' : '#042f39';
+      ctx.font = 'bold 12px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(rear ? 'R' : 'P', 0, 1); ctx.restore();
+    }
+
+    // warning chevrons on the left edge for formations about to come in from behind
+    if (state === 'playing' && interT <= 0) {
+      ctx.fillStyle = '#f87171';
+      ctx.globalAlpha = 0.45 + 0.45 * Math.sin(waveT * 18);
+      for (let i = schedI; i < sched.length && sched[i].at - waveT < 1.2; i++) {
+        const y = sched[i].wy;
+        if (y == null) continue;
+        for (const dx of [6, 18]) {
+          poly(ctx, [[dx, y - 9], [dx + 9, y], [dx, y + 9], [dx + 3, y]]);
+          ctx.fill();
+        }
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    for (const e of enemies) drawEnemy(e);
+
+    // particles
+    for (const p of parts) {
+      ctx.globalAlpha = clamp(p.life / p.max, 0, 1);
+      ctx.fillStyle = p.col;
+      ctx.fillRect(p.x - p.r, p.y - p.r, p.r * 2, p.r * 2);
+    }
+    ctx.globalAlpha = 1;
+
+    // formation bonus pop-ups
+    for (const f of floats) {
+      ctx.globalAlpha = clamp(f.t, 0, 1);
+      text(f.text, f.x, f.y, 13, '#fde68a', '800');
+    }
+    ctx.globalAlpha = 1;
+
+    // bullets
+    ctx.shadowBlur = 8;
+    for (const b of bullets) {
+      ctx.shadowColor = b.rear ? '#f59e0b' : '#22d3ee';
+      ctx.fillStyle = b.rear ? '#fcd34d' : b.big ? '#a5f3fc' : '#67e8f9';
+      ctx.beginPath(); ctx.ellipse(b.x, b.y, b.r * (b.big ? 2.2 : 2.6), b.r, 0, 0, TAU); ctx.fill();
+    }
+    for (const b of ebullets) {
+      ctx.shadowColor = '#fb7185'; ctx.fillStyle = '#fda4af';
+      ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill();
+    }
+    ctx.shadowBlur = 0;
+
+    if (state !== 'over') drawShip(player.x, player.y, player.inv);
+    ctx.restore();
+
+    drawHud();
+  }
+
+  function text(str, x, y, size, col, weight) {
+    ctx.font = (weight || '600') + ' ' + size + 'px system-ui, sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgba(2,6,12,0.65)';
+    ctx.fillText(str, x + 2, y + 2);
+    ctx.fillStyle = col;
+    ctx.fillText(str, x, y);
+  }
+
+  function drawHud() {
+    if (state === 'playing' || state === 'paused') {
+      ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+      ctx.font = '700 18px system-ui, sans-serif';
+      ctx.fillStyle = '#e2e8f0'; ctx.fillText(String(score).padStart(6, '0'), 16, 12);
+      ctx.font = '600 11px system-ui, sans-serif'; ctx.fillStyle = '#64748b';
+      ctx.fillText('BEST ' + best, 16, 34);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#94a3b8'; ctx.font = '700 12px system-ui, sans-serif';
+      ctx.fillText('WAVE ' + wave, W / 2, 14);
+      // lives
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#e2e8f0'; ctx.font = '700 18px system-ui, sans-serif';
+      ctx.fillText('x ' + Math.max(0, player.lives), W - 20, 14);
+      ctx.save(); ctx.translate(W - 66, 22); ctx.scale(0.7, 0.7);
+      ctx.fillStyle = '#e8f4ff';
+      ctx.beginPath(); ctx.moveTo(19, 0); ctx.lineTo(4, -7); ctx.lineTo(-12, -9); ctx.lineTo(-9, 0); ctx.lineTo(-12, 9); ctx.lineTo(4, 7);
+      ctx.closePath(); ctx.fill(); ctx.restore();
+      // weapon level pips
+      for (let i = 0; i < 3; i++) {
+        ctx.fillStyle = i < player.level ? '#22d3ee' : '#1e293b';
+        ctx.fillRect(W - 20 - (i + 1) * 11, 40, 8, 4);
+      }
+      if (player.rear) {
+        ctx.textAlign = 'right'; ctx.font = '700 10px system-ui, sans-serif'; ctx.fillStyle = '#fbbf24';
+        ctx.fillText('REAR GUN', W - 20, 50);
+      }
+      // charge meter
+      if (charge > 0.12) {
+        const p = clamp(charge / 1.5, 0, 1);
+        ctx.fillStyle = 'rgba(148,163,184,0.25)'; ctx.fillRect(player.x - 22, player.y + 20, 44, 4);
+        ctx.fillStyle = p >= 1 ? '#fde68a' : '#7dd3fc'; ctx.fillRect(player.x - 22, player.y + 20, 44 * p, 4);
+      }
+    }
+
+    if (banner) {
+      ctx.globalAlpha = clamp(banner.t, 0, 1);
+      text(banner.text, W / 2, H / 2 - 30, 34, '#e2e8f0', '800');
+      ctx.globalAlpha = 1;
+    }
+
+    if (state === 'title') {
+      text('STARBREAK', W / 2, H / 2 - 76, 54, '#e2e8f0', '800');
+      text('fly the corridor, clear the waves, do not get hit', W / 2, H / 2 - 32, 15, '#94a3b8');
+      text('Arrows / WASD to fly', W / 2, H / 2 + 12, 15, '#cbd5e1');
+      text('Space or Z to shoot  —  hold to charge a plasma lance', W / 2, H / 2 + 38, 15, '#cbd5e1');
+      text('wipe out a whole formation for a bonus  —  some leave a P (gun upgrade) or R (rear gun) capsule', W / 2, H / 2 + 64, 13, '#64748b');
+      text('every wave has its own fixed pattern  —  red arrows on the left mean ships are coming from behind', W / 2, H / 2 + 84, 13, '#64748b');
+      text('press Enter to launch', W / 2, H / 2 + 112, 18, '#22d3ee', '700');
+    } else if (state === 'paused') {
+      ctx.fillStyle = 'rgba(4,6,10,0.6)'; ctx.fillRect(0, 0, W, H);
+      text('PAUSED', W / 2, H / 2, 40, '#e2e8f0', '800');
+      text('P to resume', W / 2, H / 2 + 40, 15, '#94a3b8');
+    } else if (state === 'over') {
+      const fade = clamp(overT / 0.45, 0, 1);
+      ctx.fillStyle = 'rgba(4,6,10,' + (0.55 * fade).toFixed(3) + ')'; ctx.fillRect(0, 0, W, H);
+      ctx.globalAlpha = fade;
+      text('SHIP LOST', W / 2, H / 2 - 46, 44, '#f87171', '800');
+      text('score ' + score + '    best ' + best + '    wave ' + wave, W / 2, H / 2 + 4, 18, '#e2e8f0');
+      ctx.globalAlpha = 1;
+      if (overT >= RESTART_DELAY) {
+        ctx.globalAlpha = 0.6 + 0.4 * Math.abs(Math.sin(overT * 2.6));
+        text('press Enter to fly again', W / 2, H / 2 + 46, 16, '#22d3ee', '700');
+        ctx.globalAlpha = 1;
+      } else {
+        text('stand by', W / 2, H / 2 + 46, 14, '#64748b');
+      }
+    }
+  }
+
+  // ---------- loop ----------
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min((now - last) / 1000, 1 / 30);
+    last = now;
+    update(dt);
+    draw();
+    requestAnimationFrame(frame);
+  }
+
+  makeStars();
+  player = { x: 130, y: H / 2, r: 12, cool: 0, inv: 0, lives: 3, level: 1, spawnX: 130, spawnY: H / 2 };
+  bullets = []; ebullets = []; enemies = []; parts = []; pickups = []; floats = [];
+  sched = []; schedI = 0; waveT = 0; interT = 0; overT = 0; banner = null; shake = 0;
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
