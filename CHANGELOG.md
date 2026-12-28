@@ -7,6 +7,13 @@ Versioning scheme:
 - **minor** bump: anything a player can see (juice, enemies, waves, fixes).
 - **major** bump: structural change (spatial hashing, fixed timestep, wave-select UI, ...).
 
+## v1.2
+- Arcade credits: 4 per run, shown in the HUD and on the continue screen.
+- Wipe-out with credits left opens a CONTINUE screen: big 9-to-1
+  countdown (blinking, beeps, red under 3). Enter/tap spends one credit
+  and replays the current wave from the top with score kept.
+- Countdown expiry or empty credit tank ends the run for real.
+
 ## v1.1
 - Muzzle flash + recoil kick on tap shots and charged plasma lance
   (amber flash on the rear guns when the R capsule is active).
