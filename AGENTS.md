@@ -17,10 +17,13 @@ in a browser; node is only used for syntax checks / headless smoke tests.
 
 Released so far: v1.0 initial · v1.1 muzzle flash/recoil + death animation ·
 v1.2 arcade credits + continue countdown · v1.3 title attract mode ·
-v1.4 spaced attract chains · v1.5 chunky sprites + rock terrain.
+v1.4 spaced attract chains · v1.5 chunky sprites + rock terrain ·
+v1.6 rock terrain -> corridor hull plating.
 
-- Terrain note: `boulders` (solid, on its own timer, not wave-scheduled)
-  vs `rocks` (dim decorative parallax in the background) — easy to confuse.
+- Terrain note: `hulls` (solid scrolling corridor plating on its own
+  timer, rect collision) vs `rocks` (dim decorative parallax) — easy
+  to confuse. Hull tiles are pre-rendered 128px canvases, tiled per
+  segment; bottom segments draw flipped.
 
 ## Notes for changes
 

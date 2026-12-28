@@ -7,6 +7,17 @@ Versioning scheme:
 - **minor** bump: anything a player can see (juice, enemies, waves, fixes).
 - **major** bump: structural change (spatial hashing, fixed timestep, wave-select UI, ...).
 
+## v1.6
+- Rock terrain replaced with corridor hull plating, R-Type style: solid
+  metal strips along the top and bottom of the viewport with ribs,
+  rivets, greeble vents and hazard stripes. Tiled 128px panels; bottom
+  segments draw flipped so the hazard edge always faces the corridor.
+- Corridor-edge trim with a pulsing glow line (cyan/amber/lime per
+  variant) and running lights; hit flash is now a white plate overlay.
+- Collision swapped from ellipses to rectangles; gameplay contract
+  unchanged: blocks tap shots, carves with charged lances, crumbles,
+  and kills on contact.
+
 ## v1.5
 - R-Type-style chunkiness: player ship drawn 1.25x, enemy sprites 1.2x,
   boss 1.15x, with hit radii bumped to match (player hitbox stays
