@@ -331,6 +331,7 @@
       x: full ? 130 : player.spawnX, y: full ? H / 2 : player.spawnY,
       r: 12, cool: 0, inv: full ? 1.2 : 2.2, lives: full ? 3 : player.lives,
       level: full ? 1 : Math.max(1, player.level - 1), spawnX: 130, spawnY: H / 2,
+      muzzle: 0, recoil: 0, dead: false, respawn: false, deadT: 0, exT: 0, dieX: 0, dieY: 0,
     };
   }
 
@@ -610,6 +611,8 @@
         bullets.push({ x: player.x - 16, y: player.y + oy, vx: -560, vy: dy * 6, r: 3, dmg: 1, pierce: 0, dead: false, t: 0, rear: true });
       }
     }
+    player.muzzle = 0.05;          // muzzle flash + small recoil kick
+    player.recoil = 1;
     tone(880, 420, 0.07, 'square', 0.035);
   }
   function chargedShot() {
@@ -618,6 +621,8 @@
     bullets.push({ x: player.x + 22, y: player.y, vx: 540, vy: 0, r, dmg: 2 + Math.round(p * 4), pierce: 2 + Math.round(p * 3), dead: false, t: 0, big: true });
     tone(240 + p * 260, 900 + p * 500, 0.22, 'sawtooth', 0.07);
     shake = Math.max(shake, 3 + p * 4);
+    player.muzzle = 0.09;
+    player.recoil = 1;
     charge = 0;
   }
   function enemyShot(x, y, ang, sp, r) {
@@ -643,23 +648,22 @@
     }
     leaveGroup(e, true);
   }
+  // the ship blows up in a staged chain over ~1s, THEN respawns (or hands over
+  // to the game-over screen), so the death actually reads before GET READY
   function hitPlayer() {
-    if (player.inv > 0) return;
+    if (player.inv > 0 || player.dead) return;
     player.lives--;
     player.level = Math.max(1, player.level - 1);
+    player.dead = true;
+    player.respawn = player.lives >= 0;
+    player.deadT = 1.0; player.exT = 0;
+    player.dieX = player.x; player.dieY = player.y;
+    firing = false; charge = 0;
     burst(player.x, player.y, '#7dd3fc', 46, 300, 0.9);
+    burst(player.x, player.y, '#ffffff', 14, 220, 0.4);
     boom(0.5, 0.2, 700);
     shake = 14;
     tone(320, 60, 0.4, 'square', 0.08);
-    if (player.lives < 0) {
-      state = 'over'; overT = 0;
-      firing = false; charge = 0;
-      banner = null;
-      if (score > best) { best = score; store.set('starbreak.best', best); }
-    } else {
-      resetPlayer(false);
-      banner = { text: 'GET READY', t: 1.4 };
-    }
   }
 
   // particles and pop-up text keep animating on the game-over screen
@@ -728,14 +732,40 @@
       const d = Math.hypot(dx, dy);
       if (d > 4) { ax = dx / d; ay = dy / d; } else { ax = ay = 0; }
     }
-    player.x = clamp(player.x + ax * SP * dt, 22, W - 22);
-    player.y = clamp(player.y + ay * SP * dt, 24, H - 24);
-    player.cool -= dt;
-    player.inv -= dt;
-    if (firing) charge += dt;
+    if (!player.dead) {
+      player.x = clamp(player.x + ax * SP * dt, 22, W - 22);
+      player.y = clamp(player.y + ay * SP * dt, 24, H - 24);
+      player.cool -= dt;
+      player.inv -= dt;
+      if (player.muzzle > 0) player.muzzle -= dt;
+      player.recoil = Math.max(0, player.recoil - dt * 7);
+      if (firing) charge += dt;
 
-    // auto-fire while dragging on touch
-    if (pointer && firing && player.cool <= 0 && charge < 0.30) shoot();
+      // auto-fire while dragging on touch
+      if (pointer && firing && player.cool <= 0 && charge < 0.30) shoot();
+    } else {
+      // dying: secondary explosions chain out from the wreck before the
+      // respawn (or the game-over screen) takes over
+      player.deadT -= dt;
+      player.exT -= dt;
+      if (player.exT <= 0) {
+        player.exT = 0.13;
+        const a = rnd(0, TAU), d = rnd(3, 15);
+        burst(player.dieX + Math.cos(a) * d, player.dieY + Math.sin(a) * d,
+              Math.random() < 0.5 ? '#fda4af' : '#fde68a', 7, 170, 0.45);
+        boom(0.16, 0.09, 1100);
+      }
+      if (player.deadT <= 0) {
+        if (player.respawn) {
+          resetPlayer(false);
+          banner = { text: 'GET READY', t: 1.4 };
+        } else {
+          state = 'over'; overT = 0;
+          banner = null;
+          if (score > best) { best = score; store.set('starbreak.best', best); }
+        }
+      }
+    }
 
     // player bullets
     for (const b of bullets) {
@@ -811,7 +841,7 @@
     for (const p of pickups) {
       p.t += dt; p.x += p.vx * dt; p.y += Math.sin(p.t * 3) * 26 * dt;
       if (p.x < -30) p.dead = true;
-      if (Math.hypot(p.x - player.x, p.y - player.y) < 20) {
+      if (!player.dead && Math.hypot(p.x - player.x, p.y - player.y) < 20) {
         p.dead = true;
         if (p.type === 'R') {
           if (!player.rear) { player.rear = true; score += 250; floats.push({ x: p.x, y: p.y - 18, text: 'REAR GUN', t: 1.4 }); }
@@ -840,7 +870,7 @@
       }
     }
     // collisions: enemy bullets & bodies -> player
-    if (player.inv <= 0) {
+    if (player.inv <= 0 && !player.dead) {
       for (const b of ebullets) {
         if (!b.dead && Math.hypot(b.x - player.x, b.y - player.y) < b.r + player.r) { b.dead = true; hitPlayer(); break; }
       }
@@ -883,7 +913,7 @@
 
   function drawShip(x, y, inv) {
     ctx.save();
-    ctx.translate(x, y);
+    ctx.translate(x - player.recoil * 2.5, y);   // tiny kick back when firing
     if (inv > 0 && Math.floor(inv * 12) % 2 === 0) ctx.globalAlpha = 0.35;
     // engine flame
     const f = 10 + Math.random() * 12;
@@ -907,6 +937,20 @@
     ctx.beginPath(); ctx.moveTo(6, -2); ctx.lineTo(19, 0); ctx.lineTo(6, 2); ctx.closePath(); ctx.fill();
     ctx.fillStyle = '#38bdf8';
     ctx.beginPath(); ctx.arc(1, 0, 3.4, 0, TAU); ctx.fill();
+    // muzzle flash: additive star at the nose (amber at the rear guns)
+    if (player.muzzle > 0) {
+      const m = Math.min(1, player.muzzle / 0.05);
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.fillStyle = 'rgba(165,243,252,' + (0.85 * m) + ')';
+      ctx.beginPath(); ctx.arc(21, 0, 3 + 4 * m, 0, TAU); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,' + (0.9 * m) + ')';
+      poly(ctx, [[21, -7 * m], [25, 0], [21, 7 * m], [18, 0]]); ctx.fill();
+      if (player.rear) {
+        ctx.fillStyle = 'rgba(252,211,77,' + (0.9 * m) + ')';
+        ctx.beginPath(); ctx.arc(-20, 0, 2.5 + 3.5 * m, 0, TAU); ctx.fill();
+      }
+      ctx.globalCompositeOperation = 'source-over';
+    }
     // charge glow
     if (charge > 0.12) {
       const p = clamp(charge / 1.5, 0, 1);
@@ -1107,7 +1151,7 @@
     }
     ctx.shadowBlur = 0;
 
-    if (state !== 'over') drawShip(player.x, player.y, player.inv);
+    if (state !== 'over' && !player.dead) drawShip(player.x, player.y, player.inv);
     ctx.restore();
 
     drawHud();
@@ -1203,7 +1247,7 @@
   }
 
   makeStars();
-  player = { x: 130, y: H / 2, r: 12, cool: 0, inv: 0, lives: 3, level: 1, spawnX: 130, spawnY: H / 2 };
+  player = { x: 130, y: H / 2, r: 12, cool: 0, inv: 0, lives: 3, level: 1, spawnX: 130, spawnY: H / 2, muzzle: 0, recoil: 0, dead: false, respawn: false, deadT: 0, exT: 0, dieX: 0, dieY: 0 };
   bullets = []; ebullets = []; enemies = []; parts = []; pickups = []; floats = [];
   sched = []; schedI = 0; waveT = 0; interT = 0; overT = 0; banner = null; shake = 0;
   requestAnimationFrame(frame);
