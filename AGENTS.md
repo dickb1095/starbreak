@@ -20,7 +20,8 @@ v1.2 arcade credits + continue countdown · v1.3 title attract mode ·
 v1.4 spaced attract chains · v1.5 chunky sprites + rock terrain ·
 v1.6 rock terrain -> corridor hull plating · v1.7 (from v1.4 base,
 1.5/1.6 bypassed) settings persistence: mute + best-score-per-wave ·
-v1.8 graphics overhaul: baked 3D sprites, per-wave backdrops, bloom.
+v1.8 graphics overhaul: baked 3D sprites, per-wave backdrops, bloom ·
+v1.9 bigger player shots, less enemy fire.
 
 - Terrain note: `hulls` (solid scrolling corridor plating on its own
   timer, rect collision) vs `rocks` (dim decorative parallax) — easy

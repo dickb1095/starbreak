@@ -7,6 +7,13 @@ Versioning scheme:
 - **minor** bump: anything a player can see (juice, enemies, waves, fixes).
 - **major** bump: structural change (spatial hashing, fixed timestep, wave-select UI, ...).
 
+## v1.9
+- Player shots (front and rear) are about 40-50% bigger, both drawn size
+  and hit radius (3 -> 4.5). Damage and the plasma lance are unchanged.
+- Less enemy fire: gun platforms reload slower (2.2s down to 1.3s, was
+  1.7s down to 0.95s); the warship fires less often and its fan tops out
+  at 5 shots instead of 7.
+
 ## v1.8
 - Graphics overhaul; gameplay, waves and hitboxes are unchanged.
 - Ships are now 3D models, lit and rasterised into sprites by a small
