@@ -46,7 +46,6 @@
   <span><b>P</b> pause</span>
   <span><b>M</b> mute</span>
   <span><b>Enter</b> start / retry / continue (costs a credit)</span>
-  <span>Hull plating blocks your shots &mdash; and you</span>
   <span>Touch: drag to fly, auto-fire.</span>
 </div>
 
@@ -55,7 +54,7 @@
   'use strict';
 
   // bump this (and `git tag v<X.Y>`) with every commit you want to be able to find again
-  const VERSION = '1.6';
+  const VERSION = '1.7';
 
   const W = 960, H = 540;
   const cvs = document.getElementById('game');
@@ -212,53 +211,8 @@
   };
   const TAIL = { drone: 14, dart: 14, diver: 15, swarm: 9, gunner: 19 };
 
-  // corridor hull plating: pre-rendered 128x128 metal tiles with ribs, rivets,
-  // vents and a hazard stripe along the corridor-facing edge. Tiled
-  // horizontally; bottom segments are drawn flipped so the stripe always
-  // faces the corridor. (Decorative parallax `rocks` stay dim behind.)
-  function makeHullSprite(seed) {
-    const c = document.createElement('canvas');
-    c.width = c.height = 128;
-    const g = c.getContext('2d');
-    const rr = (i) => Math.abs(Math.sin(seed * 5.7 + i * 2.9));
-    g.fillStyle = lin(g, 0, 0, 0, 128, [[0, '#414c5e'], [0.45, '#2b3442'], [1, '#161d28']]);
-    g.fillRect(0, 0, 128, 128);
-    // horizontal panel seam
-    g.fillStyle = 'rgba(10,14,20,0.7)'; g.fillRect(0, 58, 128, 3);
-    g.fillStyle = 'rgba(148,163,184,0.22)'; g.fillRect(0, 61, 128, 1);
-    // vertical ribs with a highlight edge
-    for (const x of [8, 48, 88]) {
-      g.fillStyle = 'rgba(12,17,24,0.75)'; g.fillRect(x, 0, 6, 128);
-      g.fillStyle = 'rgba(163,177,198,0.28)'; g.fillRect(x + 6, 0, 2, 128);
-    }
-    // rivets along the ribs
-    g.fillStyle = 'rgba(180,192,210,0.45)';
-    for (const x of [8, 48, 88]) {
-      for (let y = 10; y < 128; y += 22) { g.beginPath(); g.arc(x + 3, y, 1.6, 0, TAU); g.fill(); }
-    }
-    // greeble vents in the panels between ribs
-    g.fillStyle = 'rgba(14,19,27,0.85)';
-    for (let i = 0; i < 3; i++) {
-      const vx = 18 + i * 40 + rr(i) * 12, vy = 8 + rr(i + 5) * 36;
-      for (let k = 0; k < 4; k++) g.fillRect(vx, vy + k * 5, 22, 2.5);
-    }
-    // hazard stripe along the corridor-facing (bottom) edge
-    g.save();
-    g.beginPath(); g.rect(0, 114, 128, 14); g.clip();
-    g.fillStyle = '#1c2129'; g.fillRect(0, 114, 128, 14);
-    g.fillStyle = 'rgba(251,191,36,0.75)';
-    for (let x = -14; x < 132; x += 22) {
-      poly(g, [[x, 128], [x + 10, 114], [x + 20, 114], [x + 10, 128]]); g.fill();
-    }
-    g.restore();
-    g.fillStyle = 'rgba(8,11,16,0.9)'; g.fillRect(0, 126, 128, 2);
-    return c;
-  }
-  const HULL_SPRITES = [makeHullSprite(1), makeHullSprite(2), makeHullSprite(3)];
-  const HULL_LIGHT = ['#22d3ee', '#fbbf24', '#a3e635'];
-
   // ---------- audio (tiny synth, no assets) ----------
-  let actx = null, noiseBuf = null, muted = false;
+  let actx = null, noiseBuf = null, muted = store.get('starbreak.mute') === 1;
   function ac() {
     const C = window.AudioContext || window.webkitAudioContext;
     if (!C) return null;
@@ -326,6 +280,8 @@
       if (state === 'playing') state = 'paused'; else if (state === 'paused') state = 'playing';
     } else if (e.code === 'KeyM') {
       muted = !muted;
+      store.set('starbreak.mute', muted ? 1 : 0);
+      tone(muted ? 340 : 300, muted ? 300 : 620, 0.07, 'square', 0.04);   // blip only on unmute (tone() returns when muted)
     }
   });
   addEventListener('keyup', (e) => {
@@ -366,11 +322,16 @@
   const CREDITS = 4, CONTINUE_FROM = 9;   // arcade credits per run, countdown seconds
   let state = 'title';
   let score = 0, best = store.get('starbreak.best'), wave = 1, credits = CREDITS;
+  // per-wave records: best score banked on each wave (cleared, or run ended there)
+  let waveBest = {}, newWaveBest = false;
+  try {
+    const wb = JSON.parse(localStorage.getItem('starbreak.bestwaves'));
+    if (wb && typeof wb === 'object') waveBest = wb;
+  } catch (e) {}
   let player, bullets, ebullets, enemies, parts, pickups, floats;
   let sched, schedI, waveT, interT, overT, banner, shake, stars, nebula, rocks;
   let contN, contT;
   let demo, demoT;                       // title-screen attract fly-pasts
-  let hulls, hullT;                      // solid scrolling corridor plating
 
   function makeStars() {
     stars = [];
@@ -395,11 +356,11 @@
 
   function startRun() {
     score = 0; wave = 1; credits = CREDITS;
+    newWaveBest = false;
     contN = CONTINUE_FROM; contT = 0;
     bullets = []; ebullets = []; enemies = []; parts = []; pickups = []; floats = [];
     shake = 0; banner = null; interT = 0; overT = 0; charge = 0; firing = false;
     demo = []; demoT = 0.4;
-    hulls = []; hullT = 4;
     player = { x: 0, y: 0, lives: 3, level: 1, spawnX: 130, spawnY: H / 2 };
     resetPlayer(true);
     sched = buildWave(wave); schedI = 0; waveT = 0;
@@ -487,12 +448,12 @@
   ];
   const waveName = (n) => WAVES[(n - 1) % WAVES.length].name;
   const KIND = {
-    drone:  { r: 15, hp: 1, score: 100 },
-    dart:   { r: 15, hp: 1, score: 150 },
-    diver:  { r: 15, hp: 1, score: 160 },
-    swarm:  { r: 12, hp: 1, score: 120 },
-    pod:    { r: 17, hp: 2, score: 180 },
-    gunner: { r: 23, hp: 4, score: 320 },
+    drone:  { r: 13, hp: 1, score: 100 },
+    dart:   { r: 13, hp: 1, score: 150 },
+    diver:  { r: 13, hp: 1, score: 160 },
+    swarm:  { r: 10, hp: 1, score: 120 },
+    pod:    { r: 14, hp: 2, score: 180 },
+    gunner: { r: 19, hp: 4, score: 320 },
     boss:   { r: 44, hp: 1, score: 0 },
   };
   // A formation is tracked as a group: destroy every ship in it for a bonus
@@ -663,13 +624,13 @@
     player.cool = lvl >= 3 ? 0.13 : lvl === 2 ? 0.15 : 0.17;
     const lines = lvl === 1 ? [[0, 0]] : lvl === 2 ? [[0, -7], [0, 7]] : [[0, 0], [-6, -8], [6, 8]];
     for (const [dy, oy] of lines) {
-      bullets.push({ x: player.x + 18, y: player.y + oy, vx: 620 + dy * 6, vy: dy * 2.2, r: 4.5, dmg: 1, pierce: 0, dead: false, t: 0 });
+      bullets.push({ x: player.x + 18, y: player.y + oy, vx: 620 + dy * 6, vy: dy * 2.2, r: 3, dmg: 1, pierce: 0, dead: false, t: 0 });
     }
     // rear gun: one shot straight back, a spread of two from gun level 2 up
     if (player.rear) {
       const back = lvl === 1 ? [[0, 0]] : [[-9, -5], [9, 5]];
       for (const [dy, oy] of back) {
-        bullets.push({ x: player.x - 16, y: player.y + oy, vx: -560, vy: dy * 6, r: 4.5, dmg: 1, pierce: 0, dead: false, t: 0, rear: true });
+        bullets.push({ x: player.x - 16, y: player.y + oy, vx: -560, vy: dy * 6, r: 3, dmg: 1, pierce: 0, dead: false, t: 0, rear: true });
       }
     }
     player.muzzle = 0.05;          // muzzle flash + small recoil kick
@@ -678,7 +639,7 @@
   }
   function chargedShot() {
     const p = clamp(charge / 1.5, 0, 1);
-    const r = 7.5 + p * 9;
+    const r = 6 + p * 7;
     bullets.push({ x: player.x + 22, y: player.y, vx: 540, vy: 0, r, dmg: 2 + Math.round(p * 4), pierce: 2 + Math.round(p * 3), dead: false, t: 0, big: true });
     tone(240 + p * 260, 900 + p * 500, 0.22, 'sawtooth', 0.07);
     shake = Math.max(shake, 3 + p * 4);
@@ -729,6 +690,19 @@
 
   function saveBest() {
     if (score > best) { best = score; store.set('starbreak.best', best); }
+    saveWaveBest();
+  }
+  function saveWaveBest() {
+    if ((waveBest[wave] || 0) < score) {
+      waveBest[wave] = score;
+      if (score > 0) newWaveBest = true;
+      try { localStorage.setItem('starbreak.bestwaves', JSON.stringify(waveBest)); } catch (e) {}
+    }
+  }
+  function deepestWaveBest() {
+    let n = 0;
+    for (const k in waveBest) { const v = +k; if (v > n && waveBest[k] > 0) n = v; }
+    return n;
   }
 
   // spend one credit and drop back into the current wave from the top
@@ -737,7 +711,6 @@
     credits--;
     bullets = []; ebullets = []; enemies = []; pickups = []; floats = [];
     shake = 0; charge = 0;
-    hulls = []; hullT = 4;
     player = { x: 0, y: 0, lives: 3, level: 1, spawnX: 130, spawnY: H / 2 };
     resetPlayer(true);
     sched = buildWave(wave); schedI = 0; waveT = 0; interT = 0;
@@ -757,21 +730,6 @@
     demo.push(d);
     return d;
   }
-  // a band of hull plating top and bottom with one flyable gap between them,
-  // R-Type corridor style
-  function spawnHullBand() {
-    const dT = rnd(46, 130);
-    let dB = rnd(46, 130);
-    if (dT + dB > H - 165) dB = Math.max(42, H - 165 - dT);   // keep the gap >= 165px
-    const mk = (bot, h) => hulls.push({
-      spr: (Math.random() * HULL_SPRITES.length) | 0,
-      x: W + 60 + rnd(-16, 16), w: rnd(200, 340), h, bot,
-      vx: -rnd(86, 108), hp: 15 + rnd(0, 11), flash: 0,
-    });
-    mk(false, dT);
-    mk(true, dB);
-  }
-
   function spawnDemoFlight() {
     const pick = Math.random();
     if (pick < 0.45) {
@@ -894,6 +852,7 @@
       if (schedI >= sched.length && enemies.length === 0) {
         interT = 2.4;
         score += 500 * wave;
+        saveWaveBest();
         banner = { text: 'WAVE ' + wave + ' CLEARED', t: 2.2 };
         tone(520, 900, 0.3, 'triangle', 0.05);
       }
@@ -960,17 +919,6 @@
       b.t += dt; b.x += b.vx * dt; b.y += b.vy * dt;
       if (b.x < -30 || b.x > W + 40 || b.y < -20 || b.y > H + 20) b.dead = true;
     }
-
-    // corridor plating drifts in on its own timer (not wave-scheduled)
-    if (interT <= 0) {
-      hullT -= dt;
-      if (hullT <= 0) { hullT = rnd(5.5, 8.5); spawnHullBand(); }
-    }
-    for (const s of hulls) {
-      s.x += s.vx * dt;
-      if (s.flash > 0) s.flash -= dt;
-    }
-    hulls = hulls.filter(s => s.x + s.w > -30);
 
     // enemies
     for (const e of enemies) {
@@ -1062,21 +1010,6 @@
           if (b.pierce > 0) { b.pierce--; } else { b.dead = true; break; }
         }
       }
-      // hull plating: tap shots chip and stop, charged lances carve through
-      if (b.dead) continue;
-      for (const s of hulls) {
-        if (b.x + b.r > s.x && b.x - b.r < s.x + s.w &&
-            (s.bot ? b.y + b.r > H - s.h : b.y - b.r < s.h)) {
-          s.hp -= b.dmg; s.flash = 0.08;
-          burst(b.x, b.y, '#9fb2c8', 3, 130, 0.25);
-          if (s.hp <= 0) {
-            burst(s.x + s.w / 2, s.bot ? H - s.h : s.h, '#a8b2c1', 22, 260, 0.7);
-            boom(0.24, 0.08, 700);
-          }
-          if (b.pierce > 0) { b.pierce--; } else { b.dead = true; }
-          break;
-        }
-      }
     }
     // collisions: enemy bullets & bodies -> player
     if (player.inv <= 0 && !player.dead) {
@@ -1086,15 +1019,6 @@
       if (state === 'playing') {
         for (const e of enemies) {
           if (!e.dead && Math.hypot(e.x - player.x, e.y - player.y) < e.r + player.r) { killEnemy(e); hitPlayer(); break; }
-        }
-      }
-      // flying into the plating hurts (it stays -- R-Type rules)
-      if (state === 'playing') {
-        for (const s of hulls) {
-          const cx = clamp(player.x, s.x, s.x + s.w);
-          const cy = s.bot ? clamp(player.y, H - s.h, H) : clamp(player.y, 0, s.h);
-          const rr = player.r * 0.85;
-          if ((player.x - cx) ** 2 + (player.y - cy) ** 2 < rr * rr) { hitPlayer(); break; }
         }
       }
     }
@@ -1132,7 +1056,6 @@
   function drawShip(x, y, inv) {
     ctx.save();
     ctx.translate(x - player.recoil * 2.5, y);   // tiny kick back when firing
-    ctx.scale(1.25, 1.25);                       // chunky arcade proportions
     if (inv > 0 && Math.floor(inv * 12) % 2 === 0) ctx.globalAlpha = 0.35;
     // engine flame
     const f = 10 + Math.random() * 12;
@@ -1197,7 +1120,6 @@
     const S = SPR[e.kind];
     ctx.save();
     ctx.translate(e.x, e.y);
-    ctx.scale(1.2, 1.2);                          // chunky arcade sprites
 
     // soft coloured halo
     ctx.globalCompositeOperation = 'lighter';
@@ -1251,7 +1173,6 @@
   function drawBoss(e) {
     ctx.save();
     ctx.translate(e.x, e.y);
-    ctx.scale(1.15, 1.15);
     const t = e.t;
     const hullY = (x) => 40 * Math.sqrt(Math.max(0, 1 - ((x - 6) / 56) ** 2));
 
@@ -1342,35 +1263,6 @@
       ctx.globalAlpha = 1;
     }
 
-    // corridor hull plating (solid, drawn under the ships)
-    for (const s of hulls) {
-      const img = HULL_SPRITES[s.spr], y0 = s.bot ? H - s.h : 0;
-      for (let x = s.x; x < s.x + s.w; x += 128) {
-        const tw = Math.min(128, s.x + s.w - x);
-        ctx.drawImage(img, 0, 0, tw, 128, x, y0, tw, s.h);
-      }
-      // corridor-edge trim: glow line + running lights
-      const edge = s.bot ? H - s.h : s.h;
-      ctx.fillStyle = 'rgba(10,14,20,0.9)';
-      ctx.fillRect(s.x, s.bot ? edge : edge - 8, s.w, 8);
-      ctx.fillStyle = HULL_LIGHT[s.spr];
-      ctx.globalAlpha = 0.5 + 0.5 * Math.abs(Math.sin(waveT * 2.4 + s.x * 0.04));
-      ctx.fillRect(s.x, s.bot ? edge : edge - 3, s.w, 3);
-      ctx.globalAlpha = 1;
-      for (let x = s.x + 16; x < s.x + s.w - 8; x += 56) {
-        const on = (Math.floor(waveT * 3) + Math.floor(x / 56)) % 4 === 0;
-        ctx.fillStyle = on ? HULL_LIGHT[s.spr] : 'rgba(71,85,105,0.6)';
-        ctx.fillRect(x, s.bot ? edge + 2 : edge - 6, 5, 4);
-      }
-      // hit flash
-      if (s.flash > 0) {
-        ctx.globalAlpha = clamp(s.flash / 0.08, 0, 1) * 0.35;
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(s.x, y0, s.w, s.h);
-        ctx.globalAlpha = 1;
-      }
-    }
-
     for (const e of enemies) drawEnemy(e);
     for (const d of demo) drawEnemy(d);
 
@@ -1429,6 +1321,10 @@
       ctx.textAlign = 'center';
       ctx.fillStyle = '#94a3b8'; ctx.font = '700 12px system-ui, sans-serif';
       ctx.fillText('WAVE ' + wave, W / 2, 14);
+      if (muted) {
+        ctx.textAlign = 'center'; ctx.font = '700 10px system-ui, sans-serif'; ctx.fillStyle = '#64748b';
+        ctx.fillText('MUTED', W / 2, 30);
+      }
       // lives
       ctx.textAlign = 'right';
       ctx.fillStyle = '#e2e8f0'; ctx.font = '700 18px system-ui, sans-serif';
@@ -1467,7 +1363,12 @@
       text('Space or Z to shoot  —  hold to charge a plasma lance', W / 2, H / 2 + 38, 15, '#cbd5e1');
       text('wipe out a whole formation for a bonus  —  some leave a P (gun upgrade) or R (rear gun) capsule', W / 2, H / 2 + 64, 13, '#64748b');
       text('every wave has its own fixed pattern  —  red arrows on the left mean ships are coming from behind', W / 2, H / 2 + 84, 13, '#64748b');
-      text('press Enter to launch', W / 2, H / 2 + 112, 18, '#22d3ee', '700');
+      {
+        const dw = deepestWaveBest();
+        text('M to mute  —  sound and records are kept in this browser' +
+             (dw ? '  ·  record: wave ' + dw + ', ' + waveBest[dw] : ''), W / 2, H / 2 + 104, 12, '#475569');
+      }
+      text('press Enter to launch', W / 2, H / 2 + 128, 18, '#22d3ee', '700');
       ctx.globalAlpha = 0.55;
       text('v' + VERSION, W - 24, H - 16, 12, '#64748b');
       ctx.globalAlpha = 1;
@@ -1491,13 +1392,19 @@
       ctx.globalAlpha = fade;
       text('SHIP LOST', W / 2, H / 2 - 46, 44, '#f87171', '800');
       text('score ' + score + '    best ' + best + '    wave ' + wave, W / 2, H / 2 + 4, 18, '#e2e8f0');
+      if (newWaveBest) {
+        text('NEW WAVE ' + wave + ' RECORD  —  ' + score, W / 2, H / 2 + 32, 14, '#fbbf24', '700');
+      } else {
+        const dw = deepestWaveBest();
+        if (dw) text('wave ' + dw + ' record  —  ' + waveBest[dw], W / 2, H / 2 + 32, 14, '#94a3b8');
+      }
       ctx.globalAlpha = 1;
       if (overT >= RESTART_DELAY) {
         ctx.globalAlpha = 0.6 + 0.4 * Math.abs(Math.sin(overT * 2.6));
-        text('press Enter to fly again', W / 2, H / 2 + 46, 16, '#22d3ee', '700');
+        text('press Enter to fly again', W / 2, H / 2 + 62, 16, '#22d3ee', '700');
         ctx.globalAlpha = 1;
       } else {
-        text('stand by', W / 2, H / 2 + 46, 14, '#64748b');
+        text('stand by', W / 2, H / 2 + 62, 14, '#64748b');
       }
     }
   }
@@ -1518,7 +1425,6 @@
   sched = []; schedI = 0; waveT = 0; interT = 0; overT = 0; banner = null; shake = 0;
   contN = CONTINUE_FROM; contT = 0;
   demo = []; demoT = 0.5;
-  hulls = []; hullT = 4;
   requestAnimationFrame(frame);
 })();
 </script>

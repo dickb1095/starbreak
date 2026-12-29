@@ -7,6 +7,18 @@ Versioning scheme:
 - **minor** bump: anything a player can see (juice, enemies, waves, fixes).
 - **major** bump: structural change (spatial hashing, fixed timestep, wave-select UI, ...).
 
+## v1.7 (from a v1.4 base — v1.5/v1.6 terrain & sprite work bypassed)
+- Settings persistence: the M mute toggle is saved to localStorage
+  (`starbreak.mute`) and restored on load; unmute gets a confirmation
+  blip, and a small MUTED tag shows under the wave counter while muted.
+- Best-score-per-wave records: the highest score banked on each wave
+  (wave cleared or run ended there) is kept in `starbreak.bestwaves`.
+  The game-over screen shows the new/deepest wave record, and the title
+  screen shows it once a record exists.
+- Base rolled back to the v1.4 code: hull plating (v1.6) and rock
+  terrain + chunky sprites (v1.5) are excluded; v1.5/v1.6 tags remain
+  in history, version numbers 1.5/1.6 are skipped to avoid tag reuse.
+
 ## v1.6
 - Rock terrain replaced with corridor hull plating, R-Type style: solid
   metal strips along the top and bottom of the viewport with ribs,

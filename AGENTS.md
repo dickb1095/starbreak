@@ -18,7 +18,8 @@ in a browser; node is only used for syntax checks / headless smoke tests.
 Released so far: v1.0 initial · v1.1 muzzle flash/recoil + death animation ·
 v1.2 arcade credits + continue countdown · v1.3 title attract mode ·
 v1.4 spaced attract chains · v1.5 chunky sprites + rock terrain ·
-v1.6 rock terrain -> corridor hull plating.
+v1.6 rock terrain -> corridor hull plating · v1.7 (from v1.4 base,
+1.5/1.6 bypassed) settings persistence: mute + best-score-per-wave.
 
 - Terrain note: `hulls` (solid scrolling corridor plating on its own
   timer, rect collision) vs `rocks` (dim decorative parallax) — easy
