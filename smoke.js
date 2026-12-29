@@ -10,6 +10,7 @@ function ctxStub() {
   return new Proxy({}, {
     get(t, p) {
       if (p === 'createLinearGradient' || p === 'createRadialGradient') return () => ({ addColorStop: noop });
+      if (p === 'createImageData') return (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) });
       if (p === 'measureText') return () => ({ width: 10 });
       if (typeof p === 'string' && !(p in t)) return noop;
       return t[p];

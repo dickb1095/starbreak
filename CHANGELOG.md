@@ -7,6 +7,21 @@ Versioning scheme:
 - **minor** bump: anything a player can see (juice, enemies, waves, fixes).
 - **major** bump: structural change (spatial hashing, fixed timestep, wave-select UI, ...).
 
+## v1.8
+- Graphics overhaul; gameplay, waves and hitboxes are unchanged.
+- Ships are now 3D models, lit and rasterised into sprites by a small
+  built-in software renderer (still one file, no assets). Enemies stay
+  correctly lit as they turn, the player banks into climbs and dives, and
+  the warship tilts, runs lights and burns once below half health.
+- A nebula and planet per wave script (ice world, ringed giant, lava
+  world, cratered moon, storm giant), cross-fading between waves, with
+  layered stars and dark drifting asteroids (scenery only).
+- Turbulent fireballs, shockwaves, wreckage and spark streaks; new bolts,
+  plasma lance, exhausts, capsules and re-entry shield; light bloom, which
+  switches itself off if the frame rate stays low.
+- Chrome title logo, restyled HUD, warship health bar at the bottom.
+- The playing field is centred horizontally on the page.
+
 ## v1.7 (from a v1.4 base — v1.5/v1.6 terrain & sprite work bypassed)
 - Settings persistence: the M mute toggle is saved to localStorage
   (`starbreak.mute`) and restored on load; unmute gets a confirmation
